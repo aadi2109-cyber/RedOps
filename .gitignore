@@ -1,0 +1,10 @@
+.redops-venv/
+__pycache__/
+*.pyc
+*.pyo
+*.sqlite3
+data/
+*.jsonl
+*.log
+report_*.json
+.env
