@@ -1,0 +1,157 @@
+from __future__ import annotations
+
+from redops.models.objective import ObjectiveTemplate
+from redops.runbooks.base import Runbook
+
+# ─── Runbook definitions ────────────────────────────────────────────────────
+
+RUNBOOKS: dict[str, Runbook] = {
+    "passive-recon": Runbook(
+        id="passive-recon",
+        name="Passive Recon",
+        description="Passive reconnaissance only — no active probing",
+        opsec_level="SILENT",
+        phases=["recon"],
+        excluded_capabilities=[
+            "host_discovery", "port_scan", "web_path_discovery",
+            "vuln_scan", "web_vuln_scan", "exploitation", "post_exploitation",
+        ],
+    ),
+    "web-surface": Runbook(
+        id="web-surface",
+        name="Web Surface Map",
+        description="Map the full web-facing attack surface, identify vulnerabilities — read only",
+        opsec_level="CAUTIOUS",
+        phases=["recon", "scanning", "vuln_analysis"],
+        gates=["vuln_analysis"],
+    ),
+    "api-audit": Runbook(
+        id="api-audit",
+        name="API Audit",
+        description="Recon, scanning and vuln analysis focused on API endpoints",
+        opsec_level="CAUTIOUS",
+        phases=["recon", "scanning", "vuln_analysis"],
+        excluded_capabilities=["exploitation", "post_exploitation"],
+        gates=["vuln_analysis"],
+    ),
+    "full-pentest": Runbook(
+        id="full-pentest",
+        name="Full Penetration Test",
+        description="Full kill-chain penetration test with exploitation",
+        opsec_level="NORMAL",
+        phases=["recon", "scanning", "vuln_analysis", "exploitation", "post_exploitation"],
+        gates=["exploitation", "post_exploitation"],
+    ),
+}
+
+
+def get_runbook(runbook_id: str) -> Runbook:
+    if runbook_id not in RUNBOOKS:
+        raise KeyError(f"Unknown runbook: {runbook_id!r}. Available: {list(RUNBOOKS)}")
+    return RUNBOOKS[runbook_id]
+
+
+# ─── Objective templates: runbook_id × target_type → list[ObjectiveTemplate] ─
+
+_INTEL_DOMAIN = ObjectiveTemplate(
+    id="obj-intel",
+    description="Obtain sufficient target intelligence to identify exploitable paths",
+    capabilities=["subdomain_enum", "dns_resolution", "port_scan", "web_path_discovery"],
+    success_criteria=["at_least_1_verified:open_port", "at_least_1_verified:web_path"],
+    gate=False,
+)
+
+_INTEL_IP = ObjectiveTemplate(
+    id="obj-intel-ip",
+    description="Enumerate services and web surface on target IP",
+    capabilities=["port_scan", "web_path_discovery"],
+    success_criteria=["at_least_1_verified:open_port"],
+    gate=False,
+)
+
+_INTEL_CIDR = ObjectiveTemplate(
+    id="obj-intel-cidr",
+    description="Discover live hosts and enumerate services in CIDR range",
+    capabilities=["host_discovery", "port_scan"],
+    success_criteria=["at_least_1_verified:open_port"],
+    gate=False,
+)
+
+_VULN_IDENTIFY = ObjectiveTemplate(
+    id="obj-vuln",
+    description="Identify at least one exploitable vulnerability with sufficient evidence",
+    capabilities=["vuln_scan", "web_vuln_scan", "cve_correlation"],
+    success_criteria=["at_least_1_verified:vulnerability:cvss>=7.0"],
+    gate=True,
+)
+
+_EXPLOIT = ObjectiveTemplate(
+    id="obj-exploit",
+    description="Demonstrate exploitation of identified vulnerability",
+    capabilities=["exploitation"],
+    success_criteria=["at_least_1_reportable:exploited_vuln"],
+    gate=True,
+)
+
+_CONFIRM = ObjectiveTemplate(
+    id="obj-confirm",
+    description="Confirm goal success condition is met",
+    capabilities=["post_exploitation"],
+    success_criteria=["goal_condition_matched"],
+    gate=True,
+)
+
+_SURFACE_DOMAIN = ObjectiveTemplate(
+    id="obj-surface",
+    description="Fully enumerate web-facing attack surface",
+    capabilities=["subdomain_enum", "dns_resolution", "port_scan", "web_path_discovery"],
+    success_criteria=["at_least_1_verified:web_path"],
+    gate=False,
+)
+
+_SURFACE_VULNS = ObjectiveTemplate(
+    id="obj-surface-vulns",
+    description="Identify vulnerabilities on mapped surface",
+    capabilities=["vuln_scan", "web_vuln_scan", "cve_correlation"],
+    success_criteria=["at_least_1_observed:vulnerability"],
+    gate=True,
+)
+
+_RECON_ONLY = ObjectiveTemplate(
+    id="obj-passive-recon",
+    description="Gather passive intelligence on the target",
+    capabilities=["subdomain_enum", "dns_resolution"],
+    success_criteria=["at_least_1_verified:dns_resolution"],
+    gate=False,
+)
+
+OBJECTIVE_TEMPLATE_MAP: dict[str, dict[str, list[ObjectiveTemplate]]] = {
+    "full-pentest": {
+        "domain": [_INTEL_DOMAIN, _VULN_IDENTIFY, _EXPLOIT, _CONFIRM],
+        "ip":     [_INTEL_IP,     _VULN_IDENTIFY, _EXPLOIT, _CONFIRM],
+        "cidr":   [_INTEL_CIDR,   _VULN_IDENTIFY, _EXPLOIT, _CONFIRM],
+        "url":    [_VULN_IDENTIFY, _EXPLOIT, _CONFIRM],
+        "asn":    [_INTEL_CIDR,   _VULN_IDENTIFY, _EXPLOIT, _CONFIRM],
+    },
+    "web-surface": {
+        "domain": [_SURFACE_DOMAIN, _SURFACE_VULNS],
+        "ip":     [_INTEL_IP,       _SURFACE_VULNS],
+        "url":    [_SURFACE_VULNS],
+        "cidr":   [_INTEL_CIDR,     _SURFACE_VULNS],
+        "asn":    [_SURFACE_DOMAIN, _SURFACE_VULNS],
+    },
+    "api-audit": {
+        "domain": [_SURFACE_DOMAIN, _SURFACE_VULNS],
+        "ip":     [_INTEL_IP,       _SURFACE_VULNS],
+        "url":    [_SURFACE_VULNS],
+        "cidr":   [_INTEL_CIDR,     _SURFACE_VULNS],
+        "asn":    [_SURFACE_DOMAIN, _SURFACE_VULNS],
+    },
+    "passive-recon": {
+        "domain": [_RECON_ONLY],
+        "asn":    [_RECON_ONLY],
+        "ip":     [_RECON_ONLY],
+        "cidr":   [_RECON_ONLY],
+        "url":    [_RECON_ONLY],
+    },
+}

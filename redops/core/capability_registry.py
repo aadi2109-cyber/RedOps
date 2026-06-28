@@ -1,0 +1,121 @@
+from __future__ import annotations
+
+from redops.core.capability import Capability
+
+CAPABILITY_REGISTRY: dict[str, Capability] = {
+    "subdomain_enum": Capability(
+        id="subdomain_enum", name="Subdomain Enumeration", phase="recon",
+        input_type="domain", output_type="subdomain_list",
+        finding_types=["subdomain"],
+        requires=[], enables=["dns_resolution", "port_scan"],
+        target_types=["domain", "asn"],
+        opsec_min="SILENT", noise_level="LOW",
+        parallelisable=True, idempotent=True,
+        estimated_duration_s=60,
+    ),
+    "dns_resolution": Capability(
+        id="dns_resolution", name="DNS Resolution", phase="recon",
+        input_type="host_list", output_type="finding_list",
+        finding_types=["dns_resolution"],
+        requires=["subdomain_enum"], enables=["port_scan", "web_path_discovery"],
+        target_types=["domain", "asn"],
+        opsec_min="SILENT", noise_level="LOW",
+        parallelisable=False, idempotent=True,
+        estimated_duration_s=30,
+    ),
+    "host_discovery": Capability(
+        id="host_discovery", name="Host Discovery", phase="scanning",
+        input_type="cidr", output_type="host_list",
+        finding_types=["live_host"],
+        requires=[], enables=["port_scan"],
+        target_types=["cidr", "asn"],
+        opsec_min="CAUTIOUS", noise_level="LOW",
+        parallelisable=False, idempotent=True,
+        estimated_duration_s=60,
+    ),
+    "port_scan": Capability(
+        id="port_scan", name="Port Scan", phase="scanning",
+        input_type="host_list", output_type="port_map",
+        finding_types=["open_port", "service"],
+        requires=[], enables=["web_path_discovery", "vuln_scan"],
+        target_types=["domain", "ip", "cidr"],
+        opsec_min="CAUTIOUS", noise_level="MEDIUM",
+        parallelisable=False, idempotent=True,
+        estimated_duration_s=300,
+    ),
+    "web_path_discovery": Capability(
+        id="web_path_discovery", name="Web Path Discovery", phase="scanning",
+        input_type="port_map", output_type="path_list",
+        finding_types=["web_path"],
+        requires=["port_scan"], enables=["vuln_scan", "web_vuln_scan"],
+        target_types=["domain", "ip", "url"],
+        opsec_min="CAUTIOUS", noise_level="MEDIUM",
+        parallelisable=True, idempotent=False,
+        estimated_duration_s=120,
+    ),
+    "vuln_scan": Capability(
+        id="vuln_scan", name="Vulnerability Scan", phase="vuln_analysis",
+        input_type="port_map", output_type="finding_list",
+        finding_types=["vulnerability"],
+        requires=["port_scan"], enables=["cve_correlation", "exploitation"],
+        target_types=["domain", "ip", "url"],
+        opsec_min="CAUTIOUS", noise_level="HIGH",
+        parallelisable=True, idempotent=False,
+        estimated_duration_s=180,
+    ),
+    "web_vuln_scan": Capability(
+        id="web_vuln_scan", name="Web Vulnerability Scan", phase="vuln_analysis",
+        input_type="path_list", output_type="finding_list",
+        finding_types=["vulnerability", "web_vulnerability"],
+        requires=["web_path_discovery"], enables=["exploitation"],
+        target_types=["domain", "ip", "url"],
+        opsec_min="CAUTIOUS", noise_level="HIGH",
+        parallelisable=True, idempotent=False,
+        estimated_duration_s=120,
+    ),
+    "cve_correlation": Capability(
+        id="cve_correlation", name="CVE Correlation", phase="vuln_analysis",
+        input_type="finding_list", output_type="finding_list",
+        finding_types=["cve_match"],
+        requires=["vuln_scan"], enables=["exploitation"],
+        target_types=["domain", "ip", "cidr", "url"],
+        opsec_min="SILENT", noise_level="LOW",
+        parallelisable=False, idempotent=True,
+        estimated_duration_s=30,
+    ),
+    "exploitation": Capability(
+        id="exploitation", name="Exploitation", phase="exploitation",
+        input_type="finding_list", output_type="finding_list",
+        finding_types=["exploited_vuln", "credential", "session"],
+        requires=["cve_correlation"], enables=["post_exploitation"],
+        target_types=["domain", "ip", "url"],
+        opsec_min="NORMAL", noise_level="HIGH",
+        parallelisable=False, idempotent=False,
+        estimated_duration_s=300,
+    ),
+    "post_exploitation": Capability(
+        id="post_exploitation", name="Post Exploitation", phase="post_exploitation",
+        input_type="session", output_type="finding_list",
+        finding_types=["privilege_level", "credential", "lateral_path"],
+        requires=["exploitation"], enables=[],
+        target_types=["domain", "ip"],
+        opsec_min="NORMAL", noise_level="HIGH",
+        parallelisable=False, idempotent=False,
+        estimated_duration_s=300,
+    ),
+}
+
+
+def get_capability(cap_id: str) -> Capability:
+    if cap_id not in CAPABILITY_REGISTRY:
+        raise KeyError(f"Unknown capability: {cap_id}")
+    return CAPABILITY_REGISTRY[cap_id]
+
+
+def get_unblocked(completed_capability_ids: list[str]) -> list[Capability]:
+    """Returns capabilities whose requires are all satisfied by completed_capability_ids."""
+    return [
+        cap for cap in CAPABILITY_REGISTRY.values()
+        if all(r in completed_capability_ids for r in cap.requires)
+        and cap.id not in completed_capability_ids
+    ]

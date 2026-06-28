@@ -1,0 +1,2 @@
+"""RedOps Agent orchestration scaffold."""
+

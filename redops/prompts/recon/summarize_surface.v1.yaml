@@ -1,0 +1,21 @@
+id: summarize_surface
+version: "1"
+phase: recon
+task_type: summarize_recon
+description: Summarizes the attack surface from recon findings
+route_hint: LOCAL
+model_hint: general
+variables:
+  - target
+  - findings_json
+  - domain_count
+  - live_host_count
+expected_output_schema: recon_summary
+template: |
+  You are a penetration testing assistant analyzing recon data.
+  Target: {target}
+  Domain count: {domain_count}
+  Live hosts: {live_host_count}
+  Findings (JSON): {findings_json}
+
+  Summarize the attack surface. Output JSON with keys: attack_surface_size, notable_targets, recommended_next_steps.

@@ -1,0 +1,308 @@
+from __future__ import annotations
+
+import logging
+from uuid import uuid4
+
+from redops.core.event_bus import EventBus
+from redops.core.events import (
+    ALL_EVENT_TYPES,
+    FAILURE_ESCALATED,
+    FINDING_CREATED,
+    GATE_REQUIRED,
+    GOAL_ACHIEVED,
+    GOAL_UNACHIEVED,
+    OBJECTIVE_COMPLETED,
+    OBJECTIVE_FAILED,
+    OBJECTIVE_STARTED,
+    OPERATOR_ABORTED,
+    OPERATOR_APPROVED,
+    OPERATOR_GUIDED,
+    OPERATOR_PIVOTED,
+    Event,
+)
+from redops.core.execution_engine import ExecutionEngine
+from redops.core.finding_lifecycle import FindingLifecycle
+from redops.core.llm_router import LLMRouter
+from redops.core.memory_manager import MemoryManager
+from redops.core.opsec import get_policy, tighten
+from redops.core.planner import Planner
+from redops.core.plugin_registry import PluginRegistry
+from redops.core.scope_gate import ScopeGate
+from redops.core.target import detect_target_type
+from redops.core.tool_discovery import ToolDiscovery
+from redops.models.engagement import Engagement
+from redops.models.goal import Goal
+from redops.models.objective import MissionObjective, ObjectiveTemplate
+from redops.runbooks.library import OBJECTIVE_TEMPLATE_MAP, get_runbook
+
+logger = logging.getLogger(__name__)
+
+
+class RedOpsOrchestrator:
+    """
+    Coordinator only. Manages goal + objectives, handles gates, checks success conditions,
+    handles failure escalation.
+
+    Must NOT: select tools, decide capability order, call adapters, plan tasks.
+    """
+
+    def __init__(
+        self,
+        settings,
+        scope_gate: ScopeGate | None = None,
+        audit_logger=None,
+        runbook_id: str = "full-pentest",
+        goal: Goal | None = None,
+        target: str = "",
+    ) -> None:
+        self._settings    = settings
+        self._audit       = audit_logger
+
+        self.event_bus    = EventBus.get_instance()
+        self.memory_manager = MemoryManager(
+            db_path=getattr(getattr(settings, "memory", None), "sqlite_path", ":memory:")
+        )
+        self.plugin_registry = PluginRegistry.get_instance()
+
+        # Trigger adapter self-registration first (they default to installed=True)
+        import redops.adapters.registry  # noqa: F401
+
+        # Then run tool discovery and correct installed flags
+        discovery = ToolDiscovery()
+        presence = discovery.scan()
+        discovery.print_inventory(presence)
+        self._tool_inventory = presence
+        for tool_id, pres in presence.items():
+            self.plugin_registry.set_installed(tool_id, pres.installed)
+
+        self.llm_router = LLMRouter(settings, self.event_bus)
+        self.scope_gate = scope_gate or ScopeGate.__new__(ScopeGate)
+
+        # Runbook
+        self._runbook = get_runbook(runbook_id)
+
+        self.execution_engine = ExecutionEngine(
+            self.scope_gate, self.plugin_registry, self.event_bus, self._runbook
+        )
+        self.planner = Planner(
+            self.plugin_registry, self.memory_manager, self.llm_router,
+            self._runbook, self.event_bus,
+        )
+        self.lifecycle = FindingLifecycle(self.event_bus, self.memory_manager)
+
+        # Goal + engagement
+        self.goal = goal
+        self.target = target
+        self.target_type = detect_target_type(target) if target else None
+        self.objectives: list[MissionObjective] = []
+        self._active_objective_idx: int = 0
+        self._aborted = False
+        self._operator_notes: list[str] = []
+
+        # Wire events
+        for event_type in ALL_EVENT_TYPES:
+            self.event_bus.subscribe(event_type, self.memory_manager.on_event)
+            if audit_logger and hasattr(audit_logger, "on_event"):
+                self.event_bus.subscribe(event_type, audit_logger.on_event)
+
+        self.event_bus.subscribe(FINDING_CREATED,    self._check_goal_success)
+        self.event_bus.subscribe(FAILURE_ESCALATED,  self._handle_failure)
+        self.event_bus.subscribe(OPERATOR_GUIDED,    self._handle_guide)
+        self.event_bus.subscribe(OPERATOR_PIVOTED,   self._handle_pivot)
+        self.event_bus.subscribe(OPERATOR_APPROVED,  self._handle_approval)
+        self.event_bus.subscribe(OPERATOR_ABORTED,   self._handle_abort)
+        self.event_bus.subscribe(GATE_REQUIRED,      self._on_gate_required)
+
+    def start_engagement(self, engagement: Engagement) -> None:
+        """Build objectives from runbook × target_type and set active objective."""
+        self.target = engagement.target or engagement.name
+        self.target_type = detect_target_type(self.target)
+        self.objectives = self._build_objectives(engagement)
+        if self.objectives:
+            self._set_active_objective(0, engagement.id)
+
+    def _build_objectives(self, engagement: Engagement) -> list[MissionObjective]:
+        runbook_id = getattr(engagement, "runbook_id", None) or self._runbook.id
+        target_type_val = getattr(self.target_type, "value", str(self.target_type)) if self.target_type else "domain"
+        try:
+            templates: list[ObjectiveTemplate] = OBJECTIVE_TEMPLATE_MAP[runbook_id][target_type_val]
+        except KeyError:
+            logger.warning(
+                "No objective templates for runbook=%s target_type=%s, using empty list",
+                runbook_id, target_type_val,
+            )
+            return []
+
+        goal_id = self.goal.id if self.goal else ""
+        return [
+            MissionObjective(
+                id=str(uuid4()),
+                template_id=t.id,
+                goal_id=goal_id,
+                engagement_id=engagement.id,
+                description=t.description,
+                capabilities=t.capabilities,
+                success_criteria=t.success_criteria,
+                gate=t.gate,
+            )
+            for t in templates
+        ]
+
+    def get_active_objective(self) -> MissionObjective | None:
+        if not self.objectives:
+            return None
+        if self._active_objective_idx >= len(self.objectives):
+            return None
+        return self.objectives[self._active_objective_idx]
+
+    def _set_active_objective(self, idx: int, engagement_id: str) -> None:
+        self._active_objective_idx = idx
+        obj = self.get_active_objective()
+        if obj:
+            obj.status = "ACTIVE"
+            self.event_bus.publish(Event(
+                type=OBJECTIVE_STARTED,
+                engagement_id=engagement_id,
+                publisher="orchestrator",
+                payload={"objective_id": obj.id, "description": obj.description},
+            ))
+
+    def advance_objective(self, engagement_id: str) -> bool:
+        """Move to next objective. Returns False if no more objectives."""
+        obj = self.get_active_objective()
+        if obj:
+            obj.status = "COMPLETE"
+            self.event_bus.publish(Event(
+                type=OBJECTIVE_COMPLETED,
+                engagement_id=engagement_id,
+                publisher="orchestrator",
+                payload={"objective_id": obj.id},
+            ))
+        next_idx = self._active_objective_idx + 1
+        if next_idx >= len(self.objectives):
+            return False
+        self._set_active_objective(next_idx, engagement_id)
+        return True
+
+    def _check_goal_success(self, event: Event) -> None:
+        """After every finding, check if any success condition is met."""
+        if not self.goal or self.goal.achieved:
+            return
+        finding_id = event.payload.get("finding_id")
+        finding_data = event.payload.get("finding", {})
+        for condition in self.goal.success_conditions:
+            if self._condition_met(condition, finding_data):
+                self.goal.achieved = True
+                self.goal.achieved_condition = condition
+                self.goal.evidence_finding_id = finding_id
+                self.event_bus.publish(Event(
+                    type=GOAL_ACHIEVED,
+                    engagement_id=event.engagement_id,
+                    publisher="orchestrator",
+                    payload={
+                        "condition": condition,
+                        "finding_id": finding_id,
+                    },
+                ))
+                logger.info("Goal achieved: %s", condition)
+                return
+
+    def _condition_met(self, condition: str, finding_data: dict) -> bool:
+        """
+        Deterministic string match on finding data.
+        Conditions are plain text — match against finding type, title, or evidence fields.
+        """
+        condition_lower = condition.lower()
+        for val in finding_data.values():
+            if isinstance(val, str) and condition_lower in val.lower():
+                return True
+        return False
+
+    def _handle_failure(self, event: Event) -> None:
+        objective_id = event.payload.get("objective_id")
+        failure_reason = event.payload.get("failure_reason", "unknown")
+        obj = next((o for o in self.objectives if o.id == objective_id), None)
+        if obj is None:
+            obj = self.get_active_objective()
+        if obj is None:
+            return
+
+        if obj.attempt_count < 2:
+            obj.attempt_count += 1
+            new_level = tighten(self._runbook.opsec_level)
+            if new_level is None:
+                # Already SILENT — can't tighten; surface to operator
+                self.event_bus.publish(Event(
+                    type=GATE_REQUIRED,
+                    engagement_id=event.engagement_id,
+                    publisher="orchestrator",
+                    payload={
+                        "reason": "Objective failed at SILENT opsec — cannot retry. Skip or abort?",
+                        "objective_id": obj.id,
+                    },
+                ))
+            else:
+                self._runbook.opsec_level = new_level
+                obj.status = "PENDING"
+                logger.info(
+                    "Objective %s re-queued at opsec=%s (attempt %d)",
+                    obj.id, new_level, obj.attempt_count,
+                )
+        else:
+            obj.status = "FAILED"
+            obj.failure_reason = failure_reason
+            self.event_bus.publish(Event(
+                type=OBJECTIVE_FAILED,
+                engagement_id=event.engagement_id,
+                publisher="orchestrator",
+                payload={"objective_id": obj.id, "reason": failure_reason},
+            ))
+
+    def _handle_guide(self, event: Event) -> None:
+        instruction = event.payload.get("instruction", "")
+        if instruction:
+            self._operator_notes.append(instruction)
+            logger.info("Operator guide injected: %s", instruction)
+
+    def _handle_pivot(self, event: Event) -> None:
+        instruction = event.payload.get("instruction", "")
+        logger.info("Operator pivot: %s", instruction)
+        if instruction:
+            self._operator_notes.append(f"[PIVOT] {instruction}")
+
+    def _handle_approval(self, event: Event) -> None:
+        obj = self.get_active_objective()
+        if obj and obj.gate and obj.status == "PENDING":
+            obj.status = "ACTIVE"
+            logger.info("Gate approved for objective: %s", obj.id)
+
+    def _handle_abort(self, event: Event) -> None:
+        self._aborted = True
+        logger.info("Engagement aborted by operator")
+
+    def _on_gate_required(self, event: Event) -> None:
+        pass  # surfaced to CLI
+
+    def get_operator_notes(self) -> list[str]:
+        notes = list(self._operator_notes)
+        self._operator_notes.clear()
+        return notes
+
+    def approve_gate(self, engagement_id: str, phase: str) -> None:
+        self.event_bus.publish(Event(
+            type=OPERATOR_APPROVED,
+            engagement_id=engagement_id,
+            publisher="orchestrator",
+            payload={"phase": phase},
+        ))
+
+    def abort(self, engagement_id: str) -> None:
+        self.event_bus.publish(Event(
+            type=OPERATOR_ABORTED,
+            engagement_id=engagement_id,
+            publisher="orchestrator",
+            payload={},
+        ))
+
+    def shutdown(self) -> None:
+        EventBus.reset()
