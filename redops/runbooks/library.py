@@ -56,16 +56,16 @@ def get_runbook(runbook_id: str) -> Runbook:
 _INTEL_DOMAIN = ObjectiveTemplate(
     id="obj-intel",
     description="Obtain sufficient target intelligence to identify exploitable paths",
-    capabilities=["subdomain_enum", "dns_resolution", "port_scan", "web_path_discovery"],
-    success_criteria=["at_least_1_verified:open_port", "at_least_1_verified:web_path"],
+    capabilities=["subdomain_enum", "dns_resolution", "port_scan", "web_path_discovery", "web_param_discovery"],
+    success_criteria=["at_least_1_observed:open_port", "at_least_1_observed:web_path"],
     gate=False,
 )
 
 _INTEL_IP = ObjectiveTemplate(
     id="obj-intel-ip",
     description="Enumerate services and web surface on target IP",
-    capabilities=["port_scan", "web_path_discovery"],
-    success_criteria=["at_least_1_verified:open_port"],
+    capabilities=["port_scan", "web_path_discovery", "web_param_discovery"],
+    success_criteria=["at_least_1_observed:open_port", "at_least_1_observed:web_path"],
     gate=False,
 )
 
@@ -80,8 +80,8 @@ _INTEL_CIDR = ObjectiveTemplate(
 _VULN_IDENTIFY = ObjectiveTemplate(
     id="obj-vuln",
     description="Identify at least one exploitable vulnerability with sufficient evidence",
-    capabilities=["vuln_scan", "web_vuln_scan", "cve_correlation"],
-    success_criteria=["at_least_1_verified:vulnerability:cvss>=7.0"],
+    capabilities=["web_param_discovery", "vuln_scan", "web_vuln_scan", "cve_correlation"],
+    success_criteria=["at_least_1_observed:vulnerability"],
     gate=True,
 )
 
@@ -130,20 +130,20 @@ OBJECTIVE_TEMPLATE_MAP: dict[str, dict[str, list[ObjectiveTemplate]]] = {
         "domain": [_INTEL_DOMAIN, _VULN_IDENTIFY, _EXPLOIT, _CONFIRM],
         "ip":     [_INTEL_IP,     _VULN_IDENTIFY, _EXPLOIT, _CONFIRM],
         "cidr":   [_INTEL_CIDR,   _VULN_IDENTIFY, _EXPLOIT, _CONFIRM],
-        "url":    [_VULN_IDENTIFY, _EXPLOIT, _CONFIRM],
+        "url":    [_INTEL_IP,     _VULN_IDENTIFY, _EXPLOIT, _CONFIRM],
         "asn":    [_INTEL_CIDR,   _VULN_IDENTIFY, _EXPLOIT, _CONFIRM],
     },
     "web-surface": {
         "domain": [_SURFACE_DOMAIN, _SURFACE_VULNS],
         "ip":     [_INTEL_IP,       _SURFACE_VULNS],
-        "url":    [_SURFACE_VULNS],
+        "url":    [_INTEL_IP,       _SURFACE_VULNS],
         "cidr":   [_INTEL_CIDR,     _SURFACE_VULNS],
         "asn":    [_SURFACE_DOMAIN, _SURFACE_VULNS],
     },
     "api-audit": {
         "domain": [_SURFACE_DOMAIN, _SURFACE_VULNS],
         "ip":     [_INTEL_IP,       _SURFACE_VULNS],
-        "url":    [_SURFACE_VULNS],
+        "url":    [_INTEL_IP,       _SURFACE_VULNS],
         "cidr":   [_INTEL_CIDR,     _SURFACE_VULNS],
         "asn":    [_SURFACE_DOMAIN, _SURFACE_VULNS],
     },

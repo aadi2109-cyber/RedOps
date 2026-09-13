@@ -149,6 +149,7 @@ def start(
         event_bus.subscribe(GATE_REQUIRED, lambda e: _gate_handler(e, orchestrator))
 
         from redops.core.agent_loop import AgentLoop
+        from redops.core.cyber_agent import CyberAgent
         agent_loop = AgentLoop(
             planner=orchestrator.planner,
             execution_engine=orchestrator.execution_engine,
@@ -157,6 +158,15 @@ def start(
             config=settings,
             orchestrator=orchestrator,
         )
+        cyber_agent = CyberAgent(
+            llm_router=orchestrator.llm_router,
+            planner=orchestrator.planner,
+            execution_engine=orchestrator.execution_engine,
+            memory_manager=orchestrator.memory_manager,
+            event_bus=event_bus,
+            settings=settings,
+        )
+        agent_loop.set_cyber_agent(cyber_agent)
 
         log_line("INFO", f"Engagement {engagement_id} | target={target} | type={target_type.value} | runbook={runbook}")
         log_line("INFO", f"Goal: {goal_obj.description}")

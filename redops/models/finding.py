@@ -72,6 +72,7 @@ class Finding:
     state: str = "observed"    # FindingState value — managed solely by FindingLifecycle
     type: str = ""             # capability-contract type (subdomain, open_port, etc.)
     target: str = ""           # specific target this finding describes
+    trust_score: float = 0.2   # kernel trust score (0.0-1.0); raised by corroboration
     llm_confidence: float = 0.0
     cvss_score: float = 0.0
     # v0.2 provenance

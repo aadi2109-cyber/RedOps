@@ -34,7 +34,11 @@ class NmapAdapter(ToolAdapter):
         self._output_path = Path(tempfile.gettempdir()) / f"nmap_{engagement_id}_{safe}.xml"
         timing = str(options.get("timing", "T4")).lstrip("-")
         ports = str(options.get("ports", "-"))
-        command = ["nmap", "-sV", f"-{timing}", f"-p{ports}", "--open", "-oX", str(self._output_path), target]
+        scripts = str(options.get("scripts", "")).strip()
+        command = ["nmap", "-sV", f"-{timing}", f"-p{ports}", "--open", "-oX", str(self._output_path)]
+        if scripts:
+            command += [f"--script={scripts}"]
+        command.append(target)
         return subprocess.run(command, capture_output=True, text=True, timeout=self.timeout_seconds, check=False)
 
     def capture_stdout(self, proc: subprocess.CompletedProcess) -> str:

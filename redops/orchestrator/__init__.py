@@ -27,12 +27,14 @@ from redops.core.memory_manager import MemoryManager
 from redops.core.opsec import get_policy, tighten
 from redops.core.planner import Planner
 from redops.core.plugin_registry import PluginRegistry
+from redops.core.policy import GateKeeper
 from redops.core.scope_gate import ScopeGate
 from redops.core.target import detect_target_type
 from redops.core.tool_discovery import ToolDiscovery
 from redops.models.engagement import Engagement
 from redops.models.goal import Goal
 from redops.models.objective import MissionObjective, ObjectiveTemplate
+from redops.orchestrator.workflow_engine import WorkflowEngine
 from redops.runbooks.library import OBJECTIVE_TEMPLATE_MAP, get_runbook
 
 logger = logging.getLogger(__name__)
@@ -81,14 +83,21 @@ class RedOpsOrchestrator:
         # Runbook
         self._runbook = get_runbook(runbook_id)
 
+        # GateKeeper subscribes to OPERATOR_APPROVED so CLI approvals un-gate tasks.
+        self.gatekeeper = GateKeeper(self.event_bus)
         self.execution_engine = ExecutionEngine(
-            self.scope_gate, self.plugin_registry, self.event_bus, self._runbook
+            self.scope_gate, self.plugin_registry, self.event_bus, self._runbook,
+            memory_manager=self.memory_manager, gatekeeper=self.gatekeeper,
+            ledger=audit_logger,
         )
         self.planner = Planner(
             self.plugin_registry, self.memory_manager, self.llm_router,
             self._runbook, self.event_bus,
         )
         self.lifecycle = FindingLifecycle(self.event_bus, self.memory_manager)
+
+        # Kernel workflow engine — LLM-driven goal decomposition
+        self.workflow_engine = WorkflowEngine(self.llm_router, settings)
 
         # Goal + engagement
         self.goal = goal
@@ -124,6 +133,37 @@ class RedOpsOrchestrator:
     def _build_objectives(self, engagement: Engagement) -> list[MissionObjective]:
         runbook_id = getattr(engagement, "runbook_id", None) or self._runbook.id
         target_type_val = getattr(self.target_type, "value", str(self.target_type)) if self.target_type else "domain"
+        goal_text = getattr(self.goal, "description", "") or getattr(engagement, "goal_description", "")
+        goal_id = self.goal.id if self.goal else ""
+
+        # Try LLM-driven goal decomposition first
+        if goal_text:
+            workflow_objectives = self.workflow_engine.decompose_goal(
+                goal=goal_text,
+                target=self.target,
+                target_type=target_type_val,
+                runbook_id=runbook_id,
+            )
+            if workflow_objectives:
+                logger.info(
+                    "[WF] Goal decomposed into %d objectives via LLM", len(workflow_objectives)
+                )
+                return [
+                    MissionObjective(
+                        id=wobj.id,
+                        template_id="llm_generated",
+                        goal_id=goal_id,
+                        engagement_id=engagement.id,
+                        description=wobj.description,
+                        capabilities=[],   # CyberAgent picks tools dynamically — no static cap list
+                        success_criteria=[f"done_when:{wobj.done_when}"] if wobj.done_when else [],
+                        gate=wobj.requires_gate,
+                    )
+                    for wobj in workflow_objectives
+                ]
+            logger.info("[WF] LLM decomposition unavailable, falling back to runbook templates")
+
+        # Fallback: static OBJECTIVE_TEMPLATE_MAP
         try:
             templates: list[ObjectiveTemplate] = OBJECTIVE_TEMPLATE_MAP[runbook_id][target_type_val]
         except KeyError:
@@ -133,7 +173,6 @@ class RedOpsOrchestrator:
             )
             return []
 
-        goal_id = self.goal.id if self.goal else ""
         return [
             MissionObjective(
                 id=str(uuid4()),

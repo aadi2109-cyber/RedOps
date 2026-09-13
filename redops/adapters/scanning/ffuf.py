@@ -53,6 +53,7 @@ class FfufAdapter(ToolAdapter):
 
     def __init__(self) -> None:
         self._output_path: Path | None = None
+        self._extra_output_paths: list[Path] = []
         self._wordlist_path: Path | None = None   # temp file if built-in wordlist used
         self._tool_version = ""
         self._raw_stdout = ""
@@ -82,33 +83,60 @@ class FfufAdapter(ToolAdapter):
         # Opsec-aware thread count
         threads = str(getattr(self.opsec_policy, "ffuf_threads", 50) if self.opsec_policy else 50)
 
-        # Scheme — prefer https, fall back to http based on port hint
-        port = options.get("port")
-        scheme = "http" if port in (80, 8080, 8000) else "https"
-        if port and port not in (80, 443, 8080, 8000, 8443):
-            url = f"{scheme}://{target}:{port}/FUZZ"
-        else:
-            url = f"{scheme}://{target}/FUZZ"
+        _HTTPS_PORTS = {443, 8443, 4443, 9443}
 
-        command = [
-            "ffuf",
-            "-u", url,
-            "-w", wordlist_path,
-            "-mc", "200,201,204,301,302,307,401,403,405",
-            "-o", str(self._output_path),
-            "-of", "json",
-            "-t", threads,
-            "-timeout", "10",
-            "-s",                       # silent — no progress bar
-        ]
-        return subprocess.run(
-            command, capture_output=True, text=True,
-            timeout=self.timeout_seconds, check=False,
-        )
+        # Support single port or list of ports — run ffuf once per port
+        ports_raw = options.get("ports", None)
+        if ports_raw:
+            ports = [int(p) for p in ports_raw]
+        elif options.get("port") is not None:
+            ports = [int(options["port"])]
+        else:
+            ports = [80]
+
+        last_proc = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
+        for i, port in enumerate(ports):
+            scheme = "https" if port in _HTTPS_PORTS else "http"
+            if port not in (80, 443):
+                url = f"{scheme}://{target}:{port}/FUZZ"
+            else:
+                url = f"{scheme}://{target}/FUZZ"
+
+            out_path = self._output_path.with_suffix(f".p{port}.json") if i > 0 else self._output_path
+            command = [
+                "ffuf",
+                "-u", url,
+                "-w", wordlist_path,
+                "-mc", "200,201,204,301,302,307,401,403,405",
+                "-o", str(out_path),
+                "-of", "json",
+                "-t", threads,
+                "-timeout", "10",
+                "-s",
+            ]
+            proc = subprocess.run(
+                command, capture_output=True, text=True,
+                timeout=self.timeout_seconds, check=False,
+            )
+            last_proc = proc
+            # Merge additional port output files into primary output path
+            if i > 0 and out_path.exists():
+                self._extra_output_paths.append(out_path)
+
+        return last_proc
 
     def capture_stdout(self, proc: subprocess.CompletedProcess) -> str:
-        if self._output_path and self._output_path.exists():
-            self._raw_stdout = self._output_path.read_text(encoding="utf-8")
+        # Merge primary output with any extra per-port output files
+        all_results: list[dict] = []
+        for path in [self._output_path] + self._extra_output_paths:
+            if path and path.exists():
+                try:
+                    data = json.loads(path.read_text(encoding="utf-8"))
+                    all_results.extend(data.get("results", []))
+                except Exception:
+                    pass
+        if all_results:
+            self._raw_stdout = json.dumps({"results": all_results})
         else:
             self._raw_stdout = proc.stdout or ""
         return self._raw_stdout
@@ -172,6 +200,9 @@ class FfufAdapter(ToolAdapter):
         if self._output_path:
             self._output_path.unlink(missing_ok=True)
             self._output_path = None
+        for p in self._extra_output_paths:
+            p.unlink(missing_ok=True)
+        self._extra_output_paths = []
         if self._wordlist_path:
             self._wordlist_path.unlink(missing_ok=True)
             self._wordlist_path = None

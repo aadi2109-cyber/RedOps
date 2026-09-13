@@ -28,6 +28,10 @@ class AgentLoop:
     """
     Observe → Plan → Execute → Update loop. No intelligence lives here.
     Goal tracking and objective management delegate to orchestrator.
+
+    When a CyberAgent is wired in (via set_cyber_agent), it takes over
+    per-objective execution with LLM tool-calling instead of graph-walk.
+    Falls back to the original graph-walk path transparently.
     """
 
     def __init__(
@@ -44,9 +48,13 @@ class AgentLoop:
         self._goal_achieved = False
         self._failure_count = 0
         self._consecutive_failures = 0
+        self._cyber_agent = None   # set via set_cyber_agent() when LLM available
 
         self._bus.subscribe(OPERATOR_ABORTED, self._on_abort)
         self._bus.subscribe(GOAL_ACHIEVED,    self._on_goal_achieved)
+
+    def set_cyber_agent(self, cyber_agent) -> None:
+        self._cyber_agent = cyber_agent
 
     def _on_abort(self, event) -> None:
         self._aborted = True
@@ -56,7 +64,6 @@ class AgentLoop:
 
     async def run(self, engagement) -> EngagementResult:
         start = time.monotonic()
-        iteration = 0
         phases_completed: list[str] = []
         all_findings: list = []
 
@@ -68,7 +75,18 @@ class AgentLoop:
             getattr(engagement, "target", None) or getattr(engagement, "name", "")
         )
         engagement_id = getattr(engagement, "engagement_id", "") or getattr(engagement, "id", "")
+        target = getattr(engagement, "target", None) or getattr(engagement, "name", "")
+        goal_description = getattr(engagement, "goal_description", "")
 
+        # If CyberAgent is wired and available, use LLM-driven per-objective execution
+        if self._cyber_agent and self._orchestrator and self._cyber_agent.is_available():
+            return await self._run_with_cyber_agent(
+                engagement, engagement_id, target,
+                str(target_type.value) if hasattr(target_type, "value") else str(target_type),
+                goal_description, start,
+            )
+
+        iteration = 0
         while True:
             if self._aborted or self._goal_achieved:
                 break
@@ -130,6 +148,76 @@ class AgentLoop:
             cost_summary={},
         )
 
+    async def _run_with_cyber_agent(
+        self,
+        engagement,
+        engagement_id: str,
+        target: str,
+        target_type_str: str,
+        goal_description: str,
+        start_time: float,
+    ) -> EngagementResult:
+        """CyberAgent path: LLM picks tools per objective, no graph-walk."""
+        import logging as _logging
+        _log = _logging.getLogger(__name__)
+        all_findings: list = []
+
+        while not self._aborted and not self._goal_achieved:
+            obj = self._orchestrator.get_active_objective()
+            if obj is None:
+                break
+
+            obj_desc = getattr(obj, "description", "")
+            obj_gate = getattr(obj, "gate", False)
+
+            if obj_gate and getattr(obj, "status", "") not in ("ACTIVE",):
+                # Gate — surface to CLI and stop
+                from redops.core.events import Event, GATE_REQUIRED
+                self._bus.publish(Event(
+                    type=GATE_REQUIRED,
+                    engagement_id=engagement_id,
+                    publisher="agent_loop",
+                    payload={
+                        "reason": f"Gate required before: {obj_desc}",
+                        "objective_id": obj.id,
+                    },
+                ))
+                break
+
+            _log.info("[CyberAgent] Starting objective: %s", obj_desc)
+            report = await self._cyber_agent.run_objective(
+                objective=obj,
+                engagement=engagement,
+                engagement_id=engagement_id,
+                target=target,
+                target_type=target_type_str,
+                goal_description=goal_description,
+            )
+
+            if report is None:
+                # CyberAgent became unavailable mid-run — fall back to graph-walk for remaining
+                break
+
+            all_findings_count = report.findings_count
+            _log.info(
+                "[CyberAgent] Objective %s: %s (%d findings, %d iterations)",
+                obj.id, report.status, report.findings_count, report.iterations,
+            )
+
+            advanced = self._orchestrator.advance_objective(engagement_id)
+            if not advanced:
+                break
+
+        duration = time.monotonic() - start_time
+        return EngagementResult(
+            engagement_id=engagement_id,
+            status="goal_achieved" if self._goal_achieved else "aborted" if self._aborted else "complete",
+            phases_completed=[],
+            total_findings=len(self._memory.get_findings(engagement_id=engagement_id)),
+            duration_seconds=duration,
+            cost_summary={},
+        )
+
     async def _plan(self, engagement, target_type, engagement_id: str) -> ExecutionPlan:
         from redops.core.planner import PlannerInput
 
@@ -179,6 +267,21 @@ class AgentLoop:
                         cap, engagement_id,
                         status="success" if result.status == "success" else "zero_results",
                     )
+                    # Write a compact phase summary so LLM context stays informative
+                    n = len(result.findings)
+                    if result.status == "zero_results":
+                        summary = f"{cap}: ran, no findings"
+                    elif n == 0:
+                        summary = f"{cap}: completed"
+                    else:
+                        # Compact one-line per finding type count
+                        type_counts: dict[str, int] = {}
+                        for f in result.findings:
+                            ftype = getattr(f, "type", "finding") or "finding"
+                            type_counts[ftype] = type_counts.get(ftype, 0) + 1
+                        type_str = ", ".join(f"{v}×{k}" for k, v in type_counts.items())
+                        summary = f"{cap}: {n} findings ({type_str})"
+                    self._memory.update_phase_summary(cap, summary)
 
     async def _maybe_escalate(self, engagement_id: str, plan, results: list) -> None:
         obj = self._orchestrator.get_active_objective() if self._orchestrator else None
@@ -202,22 +305,61 @@ class AgentLoop:
             self._consecutive_failures = 0
 
     def _objective_criteria_met(self, objective, all_findings: list) -> bool:
-        """Simple check: any VERIFIED/REPORTABLE finding whose type matches objective finding types."""
-        if not getattr(objective, "capabilities", []):
+        """Parse and evaluate all success_criteria strings for the objective."""
+        criteria = getattr(objective, "success_criteria", [])
+        if not criteria:
             return False
-        from redops.core.capability_registry import CAPABILITY_REGISTRY
-        from redops.models.finding import FindingState
-        obj_finding_types: set[str] = set()
-        for cap_id in objective.capabilities:
-            cap = CAPABILITY_REGISTRY.get(cap_id)
-            if cap:
-                obj_finding_types.update(cap.finding_types)
-        for f in all_findings:
-            f_state = getattr(f, "state", "observed")
-            f_type  = getattr(f, "type", "")
-            if f_state in (FindingState.VERIFIED, FindingState.REPORTABLE) and f_type in obj_finding_types:
-                return True
-        return False
+        return all(self._criterion_satisfied(c, all_findings) for c in criteria)
+
+    def _criterion_satisfied(self, criterion: str, findings: list) -> bool:
+        """
+        Parses criteria of the form:
+          "at_least_N_<state>:<type>[:<field><op><value>]"
+          "goal_condition_matched"
+        """
+        if criterion == "goal_condition_matched":
+            return self._goal_achieved
+
+        parts = criterion.split(":")
+        count_state = parts[0]                          # e.g. "at_least_1_observed"
+        finding_type = parts[1] if len(parts) > 1 else ""  # e.g. "vulnerability"
+        extra_filter = parts[2] if len(parts) > 2 else ""  # e.g. "cvss>=7.0"
+
+        # parse "at_least_N_state"
+        _, _, rest = count_state.partition("at_least_")
+        num_str, _, required_state = rest.partition("_")
+        min_count = int(num_str) if num_str.isdigit() else 1
+
+        matched = 0
+        for f in findings:
+            if finding_type and getattr(f, "type", "") != finding_type:
+                continue
+            if required_state:
+                f_state = getattr(f, "state", "observed")
+                # "reportable" satisfies any lower state requirement
+                state_rank = {"observed": 0, "verified": 1, "reportable": 2}
+                required_rank = state_rank.get(required_state, 0)
+                if state_rank.get(f_state, 0) < required_rank:
+                    continue
+            if extra_filter and not self._eval_filter(extra_filter, f):
+                continue
+            matched += 1
+
+        return matched >= min_count
+
+    def _eval_filter(self, filter_expr: str, finding) -> bool:
+        """Evaluates simple field comparisons like 'cvss_score>=7.0'."""
+        for op in (">=", "<=", ">", "<", "=="):
+            if op in filter_expr:
+                field, _, val_str = filter_expr.partition(op)
+                try:
+                    lhs = float(getattr(finding, field.strip(), 0) or 0)
+                    rhs = float(val_str.strip())
+                    return {">=": lhs >= rhs, "<=": lhs <= rhs, ">": lhs > rhs,
+                            "<": lhs < rhs, "==": lhs == rhs}[op]
+                except (ValueError, TypeError):
+                    return False
+        return True
 
     def _should_exit(self, plan: ExecutionPlan, iteration: int) -> bool:
         max_iter = getattr(getattr(self._config, "planner", None), "max_loop_iterations", 50)

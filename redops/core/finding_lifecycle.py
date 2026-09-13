@@ -26,9 +26,10 @@ class InvalidTransition(ValueError):
 class FindingLifecycle:
     """Sole owner of all finding state transitions. No other component writes finding.state."""
 
-    def __init__(self, event_bus, memory_manager) -> None:
+    def __init__(self, event_bus, memory_manager, relation_store=None) -> None:
         self._bus = event_bus
         self._memory = memory_manager
+        self._relations = relation_store  # optional kernel RelationStore for trust-score corroboration
         self._bus.subscribe(FINDING_CREATED, self._on_finding_created)
 
     def _on_finding_created(self, event: Event) -> None:
@@ -53,6 +54,13 @@ class FindingLifecycle:
                 and f.producing_tool and f.state in (FindingState.OBSERVED, FindingState.VERIFIED)
             }
             if len(sources) >= 2:
+                # If RelationStore is wired, record corroboration edges and bump trust scores
+                if self._relations:
+                    for other in same:
+                        other_id = getattr(other, "finding_id", None) or getattr(other, "id", None)
+                        my_id = getattr(finding, "finding_id", None) or getattr(finding, "id", None)
+                        if other_id and my_id and other_id != my_id:
+                            self._relations.add_corroboration(my_id, other_id, source="lifecycle")
                 self.transition(
                     finding,
                     FindingState.VERIFIED,

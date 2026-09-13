@@ -29,7 +29,9 @@ KNOWN_TOOLS: dict[str, ToolSpec] = {
     "nuclei":    ToolSpec("nuclei",    ["-version"]),
     "nikto":     ToolSpec("nikto",     ["-Version"]),
     "sqlmap":    ToolSpec("sqlmap",    ["--version"], python_tool=True),
-    "nvd_cve":   ToolSpec("",         []),   # HTTP-only, always available
+    "nvd_cve":        ToolSpec("", []),   # HTTP-only, always available
+    "form_crawler":   ToolSpec("", []),   # pure Python, always available
+    "owasp_checker":  ToolSpec("", []),   # pure Python, always available
 }
 
 _SHEBANG_ERRORS = ("no such file or directory", "exec format error", "bad interpreter")

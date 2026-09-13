@@ -29,11 +29,11 @@ def detect_target_type(target: str) -> TargetType:
 TARGET_CAPABILITY_MAP: dict[str, list[str]] = {
     TargetType.DOMAIN: [
         "subdomain_enum", "dns_resolution", "port_scan",
-        "web_path_discovery", "vuln_scan", "web_vuln_scan",
+        "web_path_discovery", "web_param_discovery", "vuln_scan", "web_vuln_scan",
         "cve_correlation", "exploitation", "post_exploitation",
     ],
     TargetType.IP: [
-        "port_scan", "web_path_discovery", "vuln_scan",
+        "port_scan", "web_path_discovery", "web_param_discovery", "vuln_scan",
         "web_vuln_scan", "cve_correlation", "exploitation",
         "post_exploitation",
     ],
@@ -42,6 +42,7 @@ TARGET_CAPABILITY_MAP: dict[str, list[str]] = {
         "cve_correlation", "exploitation", "post_exploitation",
     ],
     TargetType.URL: [
+        "port_scan", "web_path_discovery", "web_param_discovery",
         "vuln_scan", "web_vuln_scan", "cve_correlation", "exploitation",
     ],
     TargetType.ASN: [

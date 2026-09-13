@@ -11,6 +11,8 @@ from redops.adapters.scanning.nmap import NmapAdapter
 from redops.adapters.scanning.ffuf import FfufAdapter
 from redops.adapters.scanning.nuclei import NucleiAdapter
 from redops.adapters.scanning.nvd_cve import NvdCveAdapter
+from redops.adapters.scanning.form_crawler import FormCrawlerAdapter
+from redops.adapters.scanning.owasp_checker import OwaspCheckerAdapter
 from redops.adapters.exploitation.sqlmap import SqlmapAdapter
 
 ADAPTER_REGISTRY: dict[str, dict[str, type]] = {
