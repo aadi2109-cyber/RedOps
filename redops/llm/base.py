@@ -33,3 +33,22 @@ class LLMProvider(ABC):
 
     @abstractmethod
     def estimate_cost(self, prompt_tokens: int, completion_tokens: int, model: str) -> float: ...
+
+
+class LLMTransportError(RuntimeError):
+    """A provider call failed before a usable response arrived.
+
+    ``kind`` is one of ``dns`` (name resolution), ``connect`` (refused or
+    unreachable), ``timeout``, ``http`` (non-2xx) or ``transport`` (other).
+    Only ``dns``, ``connect`` and ``timeout`` are transient and retryable.
+    """
+
+    RETRYABLE_KINDS = frozenset({"dns", "connect", "timeout"})
+
+    def __init__(self, kind: str, message: str) -> None:
+        super().__init__(message)
+        self.kind = kind
+
+    @property
+    def retryable(self) -> bool:
+        return self.kind in self.RETRYABLE_KINDS

@@ -133,4 +133,4 @@ class LLMRouter:
             # Log warning if cloud_provider is set to something we don't have a dedicated cloud class for
             logger.warning("cloud_provider '%s' not recognized, falling back to local provider", provider_name)
 
-        return OllamaProvider(base_url=getattr(self.settings, "ollama_base_url", "http://host.docker.internal:11434"))
+        return OllamaProvider(base_url=getattr(self.settings, "ollama_base_url", "http://localhost:11434"))
