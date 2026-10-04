@@ -21,6 +21,8 @@ import json
 import logging
 from dataclasses import dataclass, field
 
+from redops.llm.base import CompletionOptions, LLMTransportError
+
 logger = logging.getLogger(__name__)
 
 _MAX_ITERATIONS = 20
@@ -268,16 +270,35 @@ class CyberAgent:
             if decision.route != "CLOUD":
                 return None
 
+            options = CompletionOptions(max_tokens=400, temperature=0.1, system_prompt=_SYSTEM_PROMPT)
             provider = self._make_provider(decision)
-            result = provider.complete(
-                prompt,
-                decision.model,
-                CompletionOptions(max_tokens=400, temperature=0.1, system_prompt=_SYSTEM_PROMPT),
-            )
+            try:
+                result = provider.complete(prompt, decision.model, options)
+            except LLMTransportError as exc:
+                result = self._fallback_to_local(exc, prompt, options)
             return self._parse_choice(result.text)
+        except LLMTransportError as exc:
+            logger.warning("[CyberAgent] LLM unreachable (%s), no choice this iteration: %s", exc.kind, exc)
+            return None
         except Exception as exc:
             logger.warning("[CyberAgent] LLM call failed: %s", exc)
             return None
+
+    def _fallback_to_local(self, exc: LLMTransportError, prompt: str, options):
+        """Retry the pick on the local model when the cloud route is unreachable.
+
+        Honours llm_cloud_fallback_policy: only ``warn_and_fallback`` falls back;
+        any other policy re-raises so the caller records the failure.
+        """
+        policy = getattr(self._settings, "llm_cloud_fallback_policy", "warn_and_fallback")
+        if policy != "warn_and_fallback":
+            raise exc
+        local_model = getattr(self._settings, "local_reasoning_model", None)
+        logger.warning(
+            "[CyberAgent] cloud LLM unreachable (%s: %s); falling back to local model %s",
+            exc.kind, exc, local_model,
+        )
+        return self._router.get_provider("LOCAL").complete(prompt, local_model, options)
 
     def _parse_choice(self, text: str) -> dict | None:
         try:

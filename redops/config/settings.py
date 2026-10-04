@@ -41,7 +41,7 @@ class Settings(BaseSettings):
     database_path: str = "redops.sqlite3"
     config_yaml_path: str = "config.yaml"
     operator_log_path: str = "operator.log.jsonl"
-    ollama_base_url: str = "http://host.docker.internal:11434"
+    ollama_base_url: str = "http://localhost:11434"
     ollama_cloud_base_url: str = "https://ollama.com"
     local_code_model: str = "deepseek-coder:6.7b"
     local_reasoning_model: str = "llama3.1:latest"
