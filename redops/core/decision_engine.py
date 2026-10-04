@@ -10,18 +10,26 @@ class DecisionEngine:
     Coordinates between a System 2 (Cloud LLM) and a System 1 (Laya Decision Model).
     The Cloud LLM formulates the structured question, and Laya provides the calibrated answer.
     """
-    def __init__(self, cloud_provider, decision_provider, cloud_model: str = "gpt-oss:20b-cloud"):
+    def __init__(
+        self,
+        cloud_provider,
+        decision_provider,
+        cloud_model: str = "gpt-oss:20b-cloud",
+        decision_model: str = "llama3.1:latest",
+    ):
         self.cloud = cloud_provider
         self.decision = decision_provider
         self.cloud_model = cloud_model
+        self.decision_model = decision_model
 
-    def evaluate(self, context: str, objective: str, candidates: list[str], model: str = "laya") -> dict[str, float]:
+    def evaluate(self, context: str, objective: str, candidates: list[str], model: str | None = None) -> dict[str, float]:
         """
         Scores candidates by using a cloud model to generate the 'decision' prompt for Laya.
         Returns a mapping of candidate -> score.
         """
         scores = {}
-        
+        model = model or self.decision_model
+
         # Use cloud model to create a calibrated question for each candidate
         prompt = (
             f"You are a Decision Architect. I have a target context and a goal.\n"
@@ -62,10 +70,11 @@ class DecisionEngine:
             
         return scores
 
-    def verify_condition(self, finding_data: str, condition: str, model: str = "laya") -> float:
+    def verify_condition(self, finding_data: str, condition: str, model: str | None = None) -> float:
         """
         Uses Laya to verify if a finding satisfies a condition.
         """
+        model = model or self.decision_model
         # Use cloud model to refine the condition into a Laya-friendly question
         prompt = (
             f"Convert this success condition: '{condition}'\n"

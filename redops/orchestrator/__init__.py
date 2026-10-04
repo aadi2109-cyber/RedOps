@@ -91,12 +91,17 @@ class RedOpsOrchestrator:
             ledger=audit_logger,
         )
 
-        # Decision Engine (Laya + Cloud)
+        # Decision Engine (Laya + Cloud): Laya runs against the local Ollama
+        # instance — it's the cheap, fast "System 1" calibrated check, not the
+        # cloud model used for heavier reasoning.
         from redops.llm.ollaya_provider import OllayaProvider
         self.decision_engine = DecisionEngine(
             cloud_provider=self.llm_router.get_provider("CLOUD"),
-            decision_provider=OllayaProvider(),
-            cloud_model=getattr(settings, "cloud_model", "claude-3-sonnet"),
+            decision_provider=OllayaProvider(
+                base_url=getattr(settings, "ollama_base_url", "http://localhost:11434"),
+            ),
+            cloud_model=getattr(settings, "cloud_model", "gpt-oss:20b-cloud"),
+            decision_model=getattr(settings, "local_reasoning_model", "llama3.1:latest"),
         )
 
         self.planner = Planner(
