@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 logger = logging.getLogger(__name__)
 
 _MAX_ITERATIONS = 20
+_MAX_CONSECUTIVE_FAILURES = 3
 
 _SYSTEM_PROMPT = (
     "You are a cyber agent executing an authorized penetration test. "
@@ -163,6 +164,7 @@ class CyberAgent:
 
         report = ObjectiveReport(objective_id=obj_id, status="failed")
         all_findings: list = []
+        consecutive_failures = 0
 
         for iteration in range(_MAX_ITERATIONS):
             ctx = self._memory.get_planning_context(max_tokens=2000)
@@ -170,8 +172,15 @@ class CyberAgent:
 
             choice = self._llm_pick_tool(goal_description, obj_desc, done_when, ctx_text)
             if choice is None:
-                logger.warning("[CyberAgent] LLM returned no valid choice at iteration %d", iteration)
-                break
+                consecutive_failures += 1
+                logger.warning(
+                    "[CyberAgent] LLM returned no valid choice at iteration %d (failure %d/%d)",
+                    iteration, consecutive_failures, _MAX_CONSECUTIVE_FAILURES,
+                )
+                if consecutive_failures >= _MAX_CONSECUTIVE_FAILURES:
+                    break
+                continue
+            consecutive_failures = 0
 
             if choice.get("done"):
                 report.status = "completed"
@@ -188,8 +197,14 @@ class CyberAgent:
             # Map tool name to a capability the ExecutionEngine can run
             cap_id = self._tool_to_capability(tool_name)
             if not cap_id:
-                logger.warning("[CyberAgent] Unknown tool '%s', skipping", tool_name)
-                break
+                consecutive_failures += 1
+                logger.warning(
+                    "[CyberAgent] Unknown tool '%s', skipping (failure %d/%d)",
+                    tool_name, consecutive_failures, _MAX_CONSECUTIVE_FAILURES,
+                )
+                if consecutive_failures >= _MAX_CONSECUTIVE_FAILURES:
+                    break
+                continue
 
             task = self._planner._make_task(
                 _CapabilityProxy(cap_id, tool_options),

@@ -1,0 +1,124 @@
+"""Tests for CyberAgent's LLM tool-calling loop control flow."""
+from __future__ import annotations
+
+import asyncio
+import unittest
+from unittest.mock import MagicMock
+
+import sys, pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).parent.parent))
+
+from redops.core.cyber_agent import CyberAgent
+from redops.core.execution_engine import TaskResult
+from redops.core.llm_router import RoutingDecision
+
+
+def _cloud_decision() -> RoutingDecision:
+    return RoutingDecision(
+        route="CLOUD", provider="ollama", model="gpt-oss:20b-cloud", reason="test",
+        estimated_cost_usd=0.0, fallback_strategy="USE_LOCAL", cache_eligible=False,
+    )
+
+
+def _make_agent(router, memory=None, engine=None):
+    memory = memory or MagicMock()
+    memory.get_planning_context.return_value = MagicMock(text="no facts yet")
+    memory.get_snapshot.return_value = MagicMock()
+    engine = engine or MagicMock()
+    planner = MagicMock()
+    planner._make_task.return_value = MagicMock()
+    return CyberAgent(router, planner, engine, memory, MagicMock(), MagicMock()), engine, memory
+
+
+class TestCyberAgentRetry(unittest.TestCase):
+    """Regression: a single bad/unparseable LLM response used to kill the
+    whole objective immediately via an unconditional `break`. It should
+    instead retry up to _MAX_CONSECUTIVE_FAILURES before giving up."""
+
+    def test_recovers_from_transient_unparseable_response_then_succeeds(self):
+        router = MagicMock()
+        router.route.return_value = _cloud_decision()
+        provider = MagicMock()
+        # First call: garbage (unparseable). Second call: valid tool choice. Third: done.
+        provider.complete.side_effect = [
+            MagicMock(text="not json garbage"),
+            MagicMock(text='{"tool": "port_scan", "category": "scanner", "options": {}}'),
+            MagicMock(text='{"done": true, "summary": "finished"}'),
+        ]
+        router.get_provider.return_value = provider
+
+        agent, engine, memory = _make_agent(router)
+        engine.execute_task = MagicMock(
+            side_effect=lambda task: _coro(TaskResult(task_id="t1", status="success", findings=[]))
+        )
+
+        objective = MagicMock(id="obj-1", description="desc", done_when="done")
+        report = asyncio.run(
+            agent.run_objective(objective, MagicMock(), "eng-1", "localhost", "domain", "goal")
+        )
+
+        self.assertEqual(report.status, "completed")
+        self.assertEqual(report.summary, "finished")
+        self.assertEqual(provider.complete.call_count, 3)
+
+    def test_gives_up_after_max_consecutive_failures(self):
+        from redops.core.cyber_agent import _MAX_CONSECUTIVE_FAILURES
+
+        router = MagicMock()
+        router.route.return_value = _cloud_decision()
+        provider = MagicMock()
+        provider.complete.return_value = MagicMock(text="still garbage")
+        router.get_provider.return_value = provider
+
+        agent, engine, memory = _make_agent(router)
+        engine.execute_task = MagicMock()
+
+        objective = MagicMock(id="obj-1", description="desc", done_when="done")
+        report = asyncio.run(
+            agent.run_objective(objective, MagicMock(), "eng-1", "localhost", "domain", "goal")
+        )
+
+        # Never ran a tool, LLM never produced a usable choice -> failed, not completed.
+        self.assertEqual(report.status, "failed")
+        self.assertEqual(provider.complete.call_count, _MAX_CONSECUTIVE_FAILURES)
+        engine.execute_task.assert_not_called()
+
+    def test_single_hiccup_does_not_end_objective_early(self):
+        """The old code: ANY None choice -> immediate break, objective marked
+        done/failed based on whatever ran so far. Now one bad call among good
+        ones should not truncate the tool-calling loop."""
+        router = MagicMock()
+        router.route.return_value = _cloud_decision()
+        provider = MagicMock()
+        provider.complete.side_effect = [
+            MagicMock(text='{"tool": "port_scan", "category": "scanner", "options": {}}'),
+            MagicMock(text="transient garbage"),  # hiccup mid-loop
+            MagicMock(text='{"tool": "cve_correlation", "category": "knowledge", "options": {}}'),
+            MagicMock(text='{"done": true, "summary": "done"}'),
+        ]
+        router.get_provider.return_value = provider
+
+        agent, engine, memory = _make_agent(router)
+        engine.execute_task = MagicMock(
+            side_effect=lambda task: _coro(TaskResult(task_id="t1", status="success", findings=[]))
+        )
+
+        objective = MagicMock(id="obj-1", description="desc", done_when="done")
+        report = asyncio.run(
+            agent.run_objective(objective, MagicMock(), "eng-1", "localhost", "domain", "goal")
+        )
+
+        self.assertEqual(report.status, "completed")
+        self.assertEqual(len(report.tool_calls), 2)  # both real tools ran despite the hiccup
+
+
+async def _coro_impl(value):
+    return value
+
+
+def _coro(value):
+    return _coro_impl(value)
+
+
+if __name__ == "__main__":
+    unittest.main()
