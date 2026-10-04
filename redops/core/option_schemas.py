@@ -89,10 +89,16 @@ def clean_nmap_timing(value, opsec_level: str) -> tuple[str, list[str]]:
 
 _ALLOWED_WORDLIST_PREFIXES = ("/usr/share/",)
 
+# Sentinel understood by the ffuf adapter: "use your built-in wordlist".
+# It is not a filesystem path, so it bypasses the path checks below.
+BUILTIN_WORDLIST_SENTINEL = "builtin"
+
 
 def clean_wordlist(value) -> tuple[str | None, list[str]]:
     """Return (safe path or None, notes). None => drop, adapter uses builtin."""
-    p = str(value)
+    p = str(value).strip()
+    if p == BUILTIN_WORDLIST_SENTINEL:
+        return p, []
     if ".." in p or not p.startswith(_ALLOWED_WORDLIST_PREFIXES):
         return None, [f"dropped wordlist {p!r} (outside {_ALLOWED_WORDLIST_PREFIXES})"]
     if not Path(p).is_file():
