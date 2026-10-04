@@ -290,6 +290,14 @@ class CyberAgent:
             return None
 
     def _tool_to_capability(self, tool_name: str) -> str:
+        """
+        Map an LLM-chosen tool name to a known capability id, or "" if the LLM
+        hallucinated something outside the tool list it was given — the caller
+        must treat "" as unusable rather than passing it on to get_capability(),
+        which raises KeyError for anything not in CAPABILITY_REGISTRY.
+        """
+        from redops.core.capability_registry import CAPABILITY_REGISTRY
+
         mapping = {
             "port_scan": "port_scan",
             "web_path_discovery": "web_path_discovery",
@@ -301,7 +309,8 @@ class CyberAgent:
             "dns_resolution": "dns_resolution",
             "vuln_scan": "vuln_scan",
         }
-        return mapping.get(tool_name, tool_name)
+        cap_id = mapping.get(tool_name, tool_name)
+        return cap_id if cap_id in CAPABILITY_REGISTRY else ""
 
     def _make_provider(self, decision):
         return self._router.get_provider(decision.route)

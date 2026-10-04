@@ -111,6 +111,34 @@ class TestCyberAgentRetry(unittest.TestCase):
         self.assertEqual(report.status, "completed")
         self.assertEqual(len(report.tool_calls), 2)  # both real tools ran despite the hiccup
 
+    def test_hallucinated_tool_name_does_not_crash_the_objective(self):
+        """Regression: an LLM-invented tool name like "exploration" (not in
+        CAPABILITY_REGISTRY) used to flow straight into get_capability() and
+        raise an uncaught KeyError, crashing the whole engagement. It should
+        instead be treated as an unusable choice and retried."""
+        router = MagicMock()
+        router.route.return_value = _cloud_decision()
+        provider = MagicMock()
+        provider.complete.side_effect = [
+            MagicMock(text='{"tool": "exploration", "category": "scanner", "options": {}}'),
+            MagicMock(text='{"tool": "port_scan", "category": "scanner", "options": {}}'),
+            MagicMock(text='{"done": true, "summary": "done"}'),
+        ]
+        router.get_provider.return_value = provider
+
+        agent, engine, memory = _make_agent(router)
+        engine.execute_task = MagicMock(
+            side_effect=lambda task: _coro(TaskResult(task_id="t1", status="success", findings=[]))
+        )
+
+        objective = MagicMock(id="obj-1", description="desc", done_when="done")
+        report = asyncio.run(
+            agent.run_objective(objective, MagicMock(), "eng-1", "localhost", "domain", "goal")
+        )  # must not raise KeyError
+
+        self.assertEqual(report.status, "completed")
+        self.assertEqual(len(report.tool_calls), 1)
+
 
 async def _coro_impl(value):
     return value
