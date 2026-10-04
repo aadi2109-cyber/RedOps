@@ -12,10 +12,6 @@ RUNBOOKS: dict[str, Runbook] = {
         description="Passive reconnaissance only — no active probing",
         opsec_level="SILENT",
         phases=["recon"],
-        excluded_capabilities=[
-            "host_discovery", "port_scan", "web_path_discovery",
-            "vuln_scan", "web_vuln_scan", "exploitation", "post_exploitation",
-        ],
     ),
     "web-surface": Runbook(
         id="web-surface",
@@ -31,7 +27,6 @@ RUNBOOKS: dict[str, Runbook] = {
         description="Recon, scanning and vuln analysis focused on API endpoints",
         opsec_level="CAUTIOUS",
         phases=["recon", "scanning", "vuln_analysis"],
-        excluded_capabilities=["exploitation", "post_exploitation"],
         gates=["vuln_analysis"],
     ),
     "full-pentest": Runbook(

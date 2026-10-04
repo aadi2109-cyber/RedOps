@@ -50,7 +50,9 @@ class TestRunbookExclusions(unittest.TestCase):
         self.assertEqual(decision.code, "runbook_excluded")
 
     def test_real_api_audit_runbook_excludes_exploitation(self):
-        # api-audit excludes exploitation; verify against the real runbook object.
+        # api-audit's phases=["recon","scanning","vuln_analysis"] don't include
+        # "exploitation", so it's blocked by the phase check (no need for a
+        # redundant excluded_capabilities entry duplicating what phases implies).
         policy = PolicyEngine(
             scope_gate=_scope(), runbook=RUNBOOKS["api-audit"],
             memory_manager=_mem_with("web_param_discovery"),
@@ -58,7 +60,7 @@ class TestRunbookExclusions(unittest.TestCase):
         task = Task(capability="exploitation", target="x.com", phase="exploitation", options={})
         decision = policy.evaluate(task, "eng-1")
         self.assertFalse(decision.allowed)
-        self.assertEqual(decision.code, "runbook_excluded")
+        self.assertEqual(decision.code, "phase_excluded")
 
 
 class TestRunbookGates(unittest.TestCase):

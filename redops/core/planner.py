@@ -85,6 +85,12 @@ class Planner:
         excluded = getattr(runbook, "excluded_capabilities", []) if runbook else []
         unblocked = [c for c in unblocked if c.id not in excluded]
 
+        # 3b. Filter: runbook phases — mirrors PolicyEngine.evaluate's authoritative
+        # phase check, so the planner stops proposing tasks PolicyEngine will reject.
+        phases = getattr(runbook, "phases", None) if runbook else None
+        if phases:
+            unblocked = [c for c in unblocked if c.phase in phases]
+
         # 4. Filter: target type validity
         valid_for_target = TARGET_CAPABILITY_MAP.get(input.target_type, [])
         unblocked = [c for c in unblocked if c.id in valid_for_target]
