@@ -75,6 +75,22 @@ _TOOL_LIST = [
     },
 ]
 
+# Binary / adapter ids the LLM tends to answer with instead of the capability id
+# it was asked for (the tool descriptions name the binary). Each maps to the
+# capability that adapter implements, per the PluginRegistry registrations.
+_TOOL_ALIASES: dict[str, str] = {
+    "nmap": "port_scan",
+    "subfinder": "subdomain_enum",
+    "amass": "subdomain_enum",
+    "dnsx": "dns_resolution",
+    "ffuf": "web_path_discovery",
+    "form_crawler": "web_param_discovery",
+    "owasp_checker": "web_vuln_scan",
+    "nuclei": "vuln_scan",
+    "nvd_cve": "cve_correlation",
+    "sqlmap": "exploitation",
+}
+
 _TOOL_PROMPT_TEMPLATE = """\
 ENGAGEMENT GOAL: {goal}
 ACTIVE OBJECTIVE: {objective_description}
@@ -93,6 +109,8 @@ INSTRUCTIONS:
 - If no more tools can help, return done=true.
 - Return ONLY valid JSON, no markdown:
   {{"tool": "tool_name", "category": "category", "options": {{...}}}}
+  where tool_name is EXACTLY one of: {valid_names}
+  (binary names such as nmap or sqlmap are NOT valid tool_name values)
   or
   {{"done": true, "summary": "what was achieved"}}
 """
@@ -253,6 +271,7 @@ class CyberAgent:
                 done_when=done_when,
                 context=context,
                 tool_list=tool_list_text,
+                valid_names=", ".join(t["tool"] for t in _TOOL_LIST),
             )
 
             request = RoutingRequest(
@@ -291,25 +310,20 @@ class CyberAgent:
 
     def _tool_to_capability(self, tool_name: str) -> str:
         """
-        Map an LLM-chosen tool name to a known capability id, or "" if the LLM
-        hallucinated something outside the tool list it was given — the caller
-        must treat "" as unusable rather than passing it on to get_capability(),
-        which raises KeyError for anything not in CAPABILITY_REGISTRY.
+        Map an LLM-chosen tool name to a known capability id, or "" if it is
+        not usable. Accepts canonical capability ids and known binary/adapter
+        ids (see _TOOL_ALIASES). Anything else -- including near-miss names
+        like 'exploration' -- returns "" so the caller skips it instead of
+        passing it on to get_capability(), which raises KeyError.
         """
         from redops.core.capability_registry import CAPABILITY_REGISTRY
 
-        mapping = {
-            "port_scan": "port_scan",
-            "web_path_discovery": "web_path_discovery",
-            "web_param_discovery": "web_param_discovery",
-            "web_vuln_scan": "web_vuln_scan",
-            "cve_correlation": "cve_correlation",
-            "exploitation": "exploitation",
-            "subdomain_enum": "subdomain_enum",
-            "dns_resolution": "dns_resolution",
-            "vuln_scan": "vuln_scan",
-        }
-        cap_id = mapping.get(tool_name, tool_name)
+        if not isinstance(tool_name, str):
+            return ""
+        name = tool_name.strip().lower()
+        if name in CAPABILITY_REGISTRY:
+            return name
+        cap_id = _TOOL_ALIASES.get(name, "")
         return cap_id if cap_id in CAPABILITY_REGISTRY else ""
 
     def _make_provider(self, decision):

@@ -146,7 +146,57 @@ async def _coro_impl(value):
 
 def _coro(value):
     return _coro_impl(value)
-
-
 if __name__ == "__main__":
     unittest.main()
+
+
+class ToolNameResolutionTests(unittest.TestCase):
+    """LLM tool names: canonical capability ids and binary/adapter ids resolve; nonsense is rejected."""
+
+    def setUp(self):
+        self.agent, _, _ = _make_agent(MagicMock())
+
+    def test_canonical_capability_ids_resolve(self):
+        for cap in ("port_scan", "web_path_discovery", "web_param_discovery",
+                    "web_vuln_scan", "cve_correlation", "exploitation"):
+            self.assertEqual(self.agent._tool_to_capability(cap), cap)
+
+    def test_sqlmap_resolves_to_exploitation(self):
+        self.assertEqual(self.agent._tool_to_capability("sqlmap"), "exploitation")
+
+    def test_other_binary_ids_resolve(self):
+        self.assertEqual(self.agent._tool_to_capability("nmap"), "port_scan")
+        self.assertEqual(self.agent._tool_to_capability("ffuf"), "web_path_discovery")
+        self.assertEqual(self.agent._tool_to_capability("owasp_checker"), "web_vuln_scan")
+
+    def test_resolution_is_case_and_whitespace_insensitive(self):
+        self.assertEqual(self.agent._tool_to_capability("  SQLMAP "), "exploitation")
+
+    def test_nonsense_names_rejected(self):
+        for bad in ("exploration", "metasploit", "", "rm -rf /", None, 42):
+            self.assertEqual(self.agent._tool_to_capability(bad), "", bad)
+
+    def test_every_alias_targets_a_registered_capability(self):
+        from redops.core.cyber_agent import _TOOL_ALIASES
+        from redops.core.capability_registry import CAPABILITY_REGISTRY
+        for alias, cap in _TOOL_ALIASES.items():
+            self.assertIn(cap, CAPABILITY_REGISTRY, alias)
+
+    def test_prompt_lists_only_valid_names(self):
+        from redops.core.cyber_agent import _TOOL_LIST
+        from redops.core.capability_registry import CAPABILITY_REGISTRY
+        captured = {}
+
+        def _complete(prompt, *a, **k):
+            captured["p"] = prompt
+            return MagicMock(text="{}")
+
+        self.agent._router.route.return_value = _cloud_decision()
+        self.agent._make_provider = lambda d: MagicMock(complete=_complete)
+        self.agent._llm_pick_tool("goal", "obj", "done", "ctx")
+
+        names = [t["tool"] for t in _TOOL_LIST]
+        for n in names:
+            self.assertIn(n, CAPABILITY_REGISTRY)
+        self.assertIn("EXACTLY one of: " + ", ".join(names), captured["p"])
+        self.assertNotIn("exploration", captured["p"])
