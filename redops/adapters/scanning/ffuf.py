@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import subprocess
 import tempfile
 from pathlib import Path
@@ -9,6 +10,11 @@ from uuid import uuid4
 from redops.adapters.base import ToolAdapter
 from redops.core.plugin_registry import PluginRegistry, ToolMetadata
 from redops.models.finding import Finding
+
+logger = logging.getLogger(__name__)
+
+# Option value meaning "use the adapter's built-in wordlist" (not a path).
+BUILTIN_WORDLIST_SENTINEL = "builtin"
 
 # Wordlist resolution order — first existing path wins
 _WORDLIST_CANDIDATES = [
@@ -38,11 +44,16 @@ def _resolve_wordlist(custom: str | None = None) -> tuple[str, bool]:
     Returns (wordlist_path_or_content, is_file).
     Prefers installed wordlist files; falls back to built-in content written to a tempfile.
     """
-    if custom and Path(custom).exists():
+    if custom and custom != BUILTIN_WORDLIST_SENTINEL and Path(custom).is_file():
         return custom, True
     for candidate in _WORDLIST_CANDIDATES:
-        if Path(candidate).exists():
+        if Path(candidate).is_file():
             return candidate, True
+    logger.warning(
+        "ffuf: no installed wordlist found in %s; falling back to the minimal "
+        "built-in list (%d entries). Install seclists for better coverage.",
+        _WORDLIST_CANDIDATES, len(_BUILTIN_WORDLIST.splitlines()),
+    )
     return _BUILTIN_WORDLIST, False
 
 
