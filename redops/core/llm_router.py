@@ -3,6 +3,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from redops.core.events import Event, LLM_ROUTED
+import logging
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -62,8 +65,8 @@ class LLMRouter:
 
     def _decide(self, request: RoutingRequest) -> RoutingDecision:
         local_model = getattr(self.settings, "local_reasoning_model", "dolphin-mistral")
-        cloud_model = getattr(self.settings, "cloud_model", "nvidia/llama-3.1-nemotron-ultra-253b-v1")
-        cloud_provider = getattr(self.settings, "cloud_provider", "nvidia")
+        cloud_model = getattr(self.settings, "cloud_model", "gpt-oss:20b-cloud")
+        cloud_provider = getattr(self.settings, "cloud_provider", "ollama")
         fallback = getattr(
             getattr(self.settings, "llm", None), "routing", None
         )
@@ -106,3 +109,28 @@ class LLMRouter:
     def _estimate_cost(self, provider: str, model: str, tokens: int) -> float:
         rate = _COST_PER_1K.get((provider, model), 0.003)
         return round(rate * tokens / 1000, 6)
+
+    def get_provider(self, route: str):
+        """
+        Returns a provider instance based on the route.
+        This is a shim for the DecisionEngine to get a Cloud/Local provider.
+        """
+        from redops.llm.anthropic_provider import AnthropicProvider
+        from redops.llm.ollama_provider import OllamaProvider
+        from redops.llm.nvidia_provider import NvidiaProvider
+
+        if route == "CLOUD":
+            provider_name = getattr(self.settings, "cloud_provider", "ollama")
+            if provider_name == "anthropic":
+                return AnthropicProvider(getattr(self.settings, "anthropic_api_key", None))
+            if provider_name == "nvidia":
+                return NvidiaProvider(getattr(self.settings, "nvidia_api_key", None))
+            if provider_name == "ollama":
+                return OllamaProvider(
+                    base_url=getattr(self.settings, "ollama_cloud_base_url", "https://ollama.com"),
+                    api_key=getattr(self.settings, "ollama_api_key", None),
+                )
+            # Log warning if cloud_provider is set to something we don't have a dedicated cloud class for
+            logger.warning("cloud_provider '%s' not recognized, falling back to local provider", provider_name)
+
+        return OllamaProvider(base_url=getattr(self.settings, "ollama_base_url", "http://host.docker.internal:11434"))

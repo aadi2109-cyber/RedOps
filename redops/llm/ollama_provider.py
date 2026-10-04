@@ -12,12 +12,20 @@ class OllamaProvider(LLMProvider):
     provider_name = "ollama"
     available_models: list[str] = []
 
-    def __init__(self, base_url: str = "http://host.docker.internal:11434") -> None:
+    def __init__(self, base_url: str = "http://host.docker.internal:11434", api_key: str | None = None) -> None:
         self._base_url = base_url.rstrip("/")
+        self._api_key = api_key
+
+    def _headers(self) -> dict[str, str]:
+        headers = {"Content-Type": "application/json"}
+        if self._api_key:
+            headers["Authorization"] = f"Bearer {self._api_key}"
+        return headers
 
     def is_available(self) -> bool:
         try:
-            with urlopen(f"{self._base_url}/api/tags", timeout=3):
+            req = Request(f"{self._base_url}/api/tags", headers=self._headers())
+            with urlopen(req, timeout=3):
                 return True
         except Exception:
             return False
@@ -27,7 +35,7 @@ class OllamaProvider(LLMProvider):
         req = Request(
             f"{self._base_url}/api/generate",
             data=body,
-            headers={"Content-Type": "application/json"},
+            headers=self._headers(),
             method="POST",
         )
         start = time.monotonic()

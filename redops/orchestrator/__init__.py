@@ -31,6 +31,7 @@ from redops.core.policy import GateKeeper
 from redops.core.scope_gate import ScopeGate
 from redops.core.target import detect_target_type
 from redops.core.tool_discovery import ToolDiscovery
+from redops.core.decision_engine import DecisionEngine
 from redops.models.engagement import Engagement
 from redops.models.goal import Goal
 from redops.models.objective import MissionObjective, ObjectiveTemplate
@@ -83,16 +84,25 @@ class RedOpsOrchestrator:
         # Runbook
         self._runbook = get_runbook(runbook_id)
 
-        # GateKeeper subscribes to OPERATOR_APPROVED so CLI approvals un-gate tasks.
         self.gatekeeper = GateKeeper(self.event_bus)
         self.execution_engine = ExecutionEngine(
             self.scope_gate, self.plugin_registry, self.event_bus, self._runbook,
             memory_manager=self.memory_manager, gatekeeper=self.gatekeeper,
             ledger=audit_logger,
         )
+
+        # Decision Engine (Laya + Cloud)
+        from redops.llm.ollaya_provider import OllayaProvider
+        self.decision_engine = DecisionEngine(
+            cloud_provider=self.llm_router.get_provider("CLOUD"),
+            decision_provider=OllayaProvider(),
+            cloud_model=getattr(settings, "cloud_model", "claude-3-sonnet"),
+        )
+
         self.planner = Planner(
             self.plugin_registry, self.memory_manager, self.llm_router,
             self._runbook, self.event_bus,
+            decision_engine=self.decision_engine,
         )
         self.lifecycle = FindingLifecycle(self.event_bus, self.memory_manager)
 
@@ -248,10 +258,26 @@ class RedOpsOrchestrator:
 
     def _condition_met(self, condition: str, finding_data: dict) -> bool:
         """
-        Deterministic string match on finding data.
-        Conditions are plain text — match against finding type, title, or evidence fields.
+        Use the DecisionEngine (Laya) for calibrated verification of the condition.
+        Falls back to deterministic string match if Laya is unavailable.
         """
+        try:
+            # Laya-based verification (System 1 calibrated)
+            prob = self.decision_engine.verify_condition(str(finding_data), condition)
+            if prob >= 0.7: # Confidence threshold
+                return True
+            if prob < 0.3:
+                return False
+        except Exception:
+            pass
+
+        # Fallback: Deterministic string match
         condition_lower = condition.lower()
+        if ":" in condition_lower:
+            key, val = condition_lower.split(":", 1)
+            actual_val = str(finding_data.get(key, "")).lower()
+            if val in actual_val:
+                return True
         for val in finding_data.values():
             if isinstance(val, str) and condition_lower in val.lower():
                 return True

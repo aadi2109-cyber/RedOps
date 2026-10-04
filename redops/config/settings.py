@@ -42,12 +42,14 @@ class Settings(BaseSettings):
     config_yaml_path: str = "config.yaml"
     operator_log_path: str = "operator.log.jsonl"
     ollama_base_url: str = "http://host.docker.internal:11434"
+    ollama_cloud_base_url: str = "https://ollama.com"
     local_code_model: str = "deepseek-coder:6.7b"
     local_reasoning_model: str = "llama3.1:latest"
-    cloud_model: str = "nemotron-3-super:cloud"
+    cloud_model: str = "gpt-oss:20b-cloud"
     cloud_provider: str = "ollama"
     anthropic_api_key: str | None = Field(default=None, repr=False)
     nvidia_api_key: str | None = Field(default=None, repr=False)
+    ollama_api_key: str | None = Field(default=None, repr=False)
     llm_cloud_fallback_policy: str = "warn_and_fallback"
     phase_failure_policy: str = "halt"
     scope_enforce_ports: bool = True

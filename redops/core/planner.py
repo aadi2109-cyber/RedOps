@@ -62,12 +62,14 @@ class Planner:
         llm_router=None,
         runbook=None,
         event_bus=None,
+        decision_engine=None,
     ) -> None:
         self._registry = plugin_registry
         self._memory   = memory_manager
         self._router   = llm_router
         self._runbook  = runbook
         self._bus      = event_bus
+        self._decision = decision_engine
 
     def plan(self, input: PlannerInput) -> ExecutionPlan:
         engagement_id = input.engagement_id or getattr(input.engagement, "id", "") or ""
@@ -171,48 +173,60 @@ class Planner:
 
     def _llm_rank(self, candidates, input: PlannerInput, engagement_id: str) -> tuple[list, dict]:
         """
-        Cloud LLM ranks candidates AND suggests options for the top capability.
-        Returns (ranked_candidates, llm_suggested_options).
-        Falls back to natural order + empty options if unavailable.
+        Cloud LLM ranks candidates (System 2) and Laya scores them (System 1).
+        Falls back to natural order if unavailable.
         """
         if not self._router:
             return candidates, {}
 
         try:
-            from redops.core.llm_router import RoutingRequest
+            # If DecisionEngine is available, use Laya-based scoring
+            if self._decision:
+                ctx = self._memory.get_planning_context(max_tokens=2000)
+                obj_desc = getattr(input.objective, "description", "the current objective")
+                
+                # Laya scores the candidates
+                scores = self._decision.evaluate(
+                    context=getattr(ctx, "text", ""),
+                    objective=obj_desc,
+                    candidates=[c.id for c in candidates]
+                )
+                
+                # Sort candidates by Laya's score
+                ranked = sorted(candidates, key=lambda c: scores.get(c.id, 0.0), reverse=True)
+                
+                # Still use Cloud LLM to get precise options for the top one
+                top = ranked[0]
+                options_schema = self._options_schema_for(top)
+                prompt = f"Suggest precise tool options for {top.id} given this context: {getattr(ctx, 'text', '')}. Schema: {options_schema}. Return ONLY JSON."
+                
+                from redops.core.llm_router import RoutingRequest
+                request = RoutingRequest(
+                    task_type="suggest_options",
+                    prompt_token_estimate=len(prompt)//4,
+                    data_sensitivity="INTERNAL",
+                    latency_requirement="FAST",
+                    complexity="LOW",
+                    privacy_required=False,
+                    caller="planner",
+                )
+                decision = self._router.route(request)
+                
+                llm_options = {}
+                if decision.route == "CLOUD":
+                    from redops.llm.base import CompletionOptions
+                    provider = self._make_cloud_provider(decision)
+                    result = provider.complete(prompt, decision.model, CompletionOptions())
+                    try:
+                        start = result.text.find("{")
+                        end = result.text.rfind("}") + 1
+                        llm_options = json.loads(result.text[start:end])
+                    except: pass
+                
+                return ranked, llm_options
+
+            # Fallback to original LLM ranking if no DecisionEngine
             ctx = self._memory.get_planning_context(max_tokens=2000)
-            prompt = self._render_ranking_prompt(candidates, input, ctx)
-
-            request = RoutingRequest(
-                task_type="rank_capabilities",
-                prompt_token_estimate=len(prompt) // 4,
-                data_sensitivity="INTERNAL",
-                latency_requirement="FAST",
-                complexity="MEDIUM",
-                privacy_required=False,
-                caller="planner",
-            )
-            decision = self._router.route(request)
-
-            if decision.route != "CLOUD":
-                return candidates, {}
-
-            from redops.llm.base import CompletionOptions
-            provider = self._make_cloud_provider(decision)
-            result = provider.complete(prompt, decision.model, CompletionOptions())
-
-            ranked, llm_options = self._parse_ranking(result.text, candidates)
-            self._bus and self._bus.publish(Event(
-                type=TASK_RANKED,
-                engagement_id=engagement_id,
-                publisher="planner",
-                payload={
-                    "ranked": [c.id for c in ranked],
-                    "options": llm_options,
-                    "rationale": result.text[:200],
-                },
-            ))
-            return ranked, llm_options
         except Exception as exc:
             logger.warning("LLM ranking failed, using natural order: %s", exc)
             return candidates, {}
@@ -361,12 +375,11 @@ class Planner:
                 engagement_id=engagement_id,
                 filters={"type": "open_port"},
             )
-            # Pass ALL HTTP ports so ffuf scans each one
+            # Pass ALL HTTP/HTTPS ports so ffuf scans each one
             http_ports = sorted([
                 int(getattr(f, "port", 0)) for f in port_findings
                 if getattr(f, "port", None)
-                and getattr(f, "evidence", {}).get("service", "") in ("http", "http-alt", "")
-                and int(getattr(f, "port", 0)) not in (443, 8443)
+                and getattr(f, "evidence", {}).get("service", "") in ("http", "http-alt", "https", "https-alt", "")
             ])
             if http_ports:
                 options["ports"] = http_ports
@@ -411,12 +424,11 @@ class Planner:
                 engagement_id=engagement_id,
                 filters={"type": "open_port"},
             )
-            # Pass ALL HTTP ports so owasp_checker checks each one
+            # Pass ALL HTTP/HTTPS ports so owasp_checker checks each one
             http_ports = sorted([
                 int(getattr(f, "port", 0)) for f in port_findings
                 if getattr(f, "port", None)
-                and getattr(f, "evidence", {}).get("service", "") in ("http", "http-alt", "")
-                and int(getattr(f, "port", 0)) not in (443, 8443)
+                and getattr(f, "evidence", {}).get("service", "") in ("http", "http-alt", "https", "https-alt", "")
             ])
             if http_ports:
                 options["ports"] = http_ports  # list, not single port
