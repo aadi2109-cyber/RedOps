@@ -289,15 +289,7 @@ class CyberAgent:
         return mapping.get(tool_name, tool_name)
 
     def _make_provider(self, decision):
-        if decision.provider == "ollama":
-            from redops.llm.ollama_provider import OllamaProvider
-            base_url = getattr(self._settings, "ollama_base_url", "http://localhost:11434")
-            return OllamaProvider(base_url)
-        if decision.provider == "nvidia":
-            from redops.llm.nvidia_provider import NvidiaProvider
-            return NvidiaProvider(getattr(self._settings, "nvidia_api_key", None))
-        from redops.llm.anthropic_provider import AnthropicProvider
-        return AnthropicProvider(getattr(self._settings, "anthropic_api_key", None))
+        return self._router.get_provider(decision.route)
 
 
 class _CapabilityProxy:
