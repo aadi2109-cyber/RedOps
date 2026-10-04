@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 
 _MAX_ITERATIONS = 20
 _MAX_CONSECUTIVE_FAILURES = 3
+_MAX_PREREQ_DEPTH = 4
 
 _SYSTEM_PROMPT = (
     "You are a cyber agent executing an authorized penetration test. "
@@ -165,6 +166,7 @@ class CyberAgent:
         report = ObjectiveReport(objective_id=obj_id, status="failed")
         all_findings: list = []
         consecutive_failures = 0
+        successful_runs = 0  # tools that actually ran (success or zero_results)
 
         for iteration in range(_MAX_ITERATIONS):
             ctx = self._memory.get_planning_context(max_tokens=2000)
@@ -183,6 +185,14 @@ class CyberAgent:
             consecutive_failures = 0
 
             if choice.get("done"):
+                if successful_runs == 0:
+                    # An LLM "done" with no tool having run is not completion.
+                    report.status = "failed"
+                    report.summary = (
+                        "LLM declared the objective done without any tool running successfully"
+                    )
+                    logger.warning("[CyberAgent] %s: %s", obj_id, report.summary)
+                    break
                 report.status = "completed"
                 report.summary = choice.get("summary", "Objective complete")
                 logger.info("[CyberAgent] Objective done: %s", report.summary)
@@ -206,23 +216,20 @@ class CyberAgent:
                     break
                 continue
 
-            task = self._planner._make_task(
-                _CapabilityProxy(cap_id, tool_options),
-                _PlannerInputProxy(engagement, target_type, objective, self._memory.get_snapshot(), engagement_id),
-                llm_options=tool_options,
-            )
-
-            result = await self._engine.execute_task(task)
+            ctx_args = (engagement, target_type, objective, engagement_id)
+            result = await self._execute_capability(cap_id, tool_options, *ctx_args)
+            if result.status == "prereq_blocked":
+                # Schedule the missing prerequisite capabilities first, then retry once.
+                if await self._ensure_prereqs(cap_id, *ctx_args, depth=0):
+                    result = await self._execute_capability(cap_id, tool_options, *ctx_args)
             report.tool_calls.append(f"{cap_id}:{result.status}")
             report.iterations = iteration + 1
 
-            for finding in result.findings:
-                self._memory.write_finding(finding)
-                all_findings.append(finding)
+            all_findings.extend(result.findings)
 
             if result.status in ("success", "zero_results"):
+                successful_runs += 1
                 n = len(result.findings)
-                self._memory.record_capability_run(cap_id, engagement_id, status=result.status)
                 summary = f"{cap_id}: {n} findings" if n else f"{cap_id}: ran, no findings"
                 self._memory.update_phase_summary(cap_id, summary)
                 logger.info("[CyberAgent] %s → %d findings", cap_id, n)
@@ -230,10 +237,58 @@ class CyberAgent:
                 logger.warning("[CyberAgent] %s failed: %s", cap_id, result.error or result.status)
 
         report.findings_count = len(all_findings)
-        if report.status == "failed" and report.tool_calls:
-            report.status = "completed"  # Ran tools but LLM didn't say done — treat as done
+        if report.status == "failed" and successful_runs > 0:
+            report.status = "completed"  # Tools ran successfully but LLM didn't say done
             report.summary = f"Ran {len(report.tool_calls)} tools, {report.findings_count} findings"
+        elif report.status == "failed" and not report.summary:
+            report.summary = (
+                f"No successful tool runs ({len(report.tool_calls)} attempted: "
+                f"{', '.join(report.tool_calls) or 'none'})"
+            )
         return report
+
+    async def _execute_capability(
+        self, cap_id: str, options: dict, engagement, target_type, objective, engagement_id: str,
+    ):
+        """Run one capability through the ExecutionEngine and record a successful run."""
+        options = dict(options)
+        options["engagement_id"] = engagement_id
+        task = self._planner._make_task(
+            _CapabilityProxy(cap_id, options),
+            _PlannerInputProxy(engagement, target_type, objective, self._memory.get_snapshot(), engagement_id),
+            llm_options=options,
+        )
+        result = await self._engine.execute_task(task)
+        if result.status in ("success", "zero_results"):
+            self._memory.record_capability_run(cap_id, engagement_id, status=result.status)
+        for finding in result.findings:
+            self._memory.write_finding(finding)
+        return result
+
+    async def _ensure_prereqs(
+        self, cap_id: str, engagement, target_type, objective, engagement_id: str, depth: int,
+    ) -> bool:
+        """Run every not-yet-completed prerequisite of cap_id (depth-first). True if all are satisfied."""
+        from redops.core.capability_registry import CAPABILITY_REGISTRY
+
+        cap = CAPABILITY_REGISTRY.get(cap_id)
+        if cap is None or depth >= _MAX_PREREQ_DEPTH:
+            return False
+        completed = set(self._memory.get_completed_capabilities(engagement_id))
+        for pre in cap.requires:
+            if pre in completed:
+                continue
+            if not await self._ensure_prereqs(pre, engagement, target_type, objective, engagement_id, depth + 1):
+                return False
+            logger.info("[CyberAgent] Running prerequisite %s before %s", pre, cap_id)
+            result = await self._execute_capability(
+                pre, {}, engagement, target_type, objective, engagement_id,
+            )
+            if result.status not in ("success", "zero_results"):
+                logger.warning("[CyberAgent] Prerequisite %s failed: %s", pre, result.error or result.status)
+                return False
+            completed.add(pre)
+        return True
 
     def _llm_pick_tool(
         self, goal: str, objective: str, done_when: str, context: str,

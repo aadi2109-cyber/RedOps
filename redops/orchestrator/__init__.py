@@ -221,16 +221,21 @@ class RedOpsOrchestrator:
                 payload={"objective_id": obj.id, "description": obj.description},
             ))
 
-    def advance_objective(self, engagement_id: str) -> bool:
-        """Move to next objective. Returns False if no more objectives."""
+    def advance_objective(self, engagement_id: str, status: str = "COMPLETE") -> bool:
+        """Move to next objective. Returns False if no more objectives.
+
+        `status` is the terminal status recorded for the current objective
+        ("COMPLETE" or "FAILED"); callers must pass FAILED when the objective
+        produced no successful work.
+        """
         obj = self.get_active_objective()
         if obj:
-            obj.status = "COMPLETE"
+            obj.status = status
             self.event_bus.publish(Event(
                 type=OBJECTIVE_COMPLETED,
                 engagement_id=engagement_id,
                 publisher="orchestrator",
-                payload={"objective_id": obj.id},
+                payload={"objective_id": obj.id, "status": status},
             ))
         next_idx = self._active_objective_idx + 1
         if next_idx >= len(self.objectives):

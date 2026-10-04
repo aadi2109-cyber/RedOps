@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from redops.core.events import (
     FAILURE_ESCALATED,
@@ -22,6 +22,7 @@ class EngagementResult:
     total_findings: int
     duration_seconds: float
     cost_summary: dict
+    failed_objectives: list[str] = field(default_factory=list)
 
 
 class AgentLoop:
@@ -161,6 +162,7 @@ class AgentLoop:
         import logging as _logging
         _log = _logging.getLogger(__name__)
         all_findings: list = []
+        failed_objectives: list[str] = []
 
         while not self._aborted and not self._goal_achieved:
             obj = self._orchestrator.get_active_objective()
@@ -204,18 +206,32 @@ class AgentLoop:
                 obj.id, report.status, report.findings_count, report.iterations,
             )
 
-            advanced = self._orchestrator.advance_objective(engagement_id)
+            if report.status != "completed":
+                failed_objectives.append(f"{obj.id}: {report.summary or report.status}")
+                _log.warning("[CyberAgent] Objective %s FAILED: %s", obj.id, report.summary)
+            advanced = self._orchestrator.advance_objective(
+                engagement_id, status="COMPLETE" if report.status == "completed" else "FAILED",
+            )
             if not advanced:
                 break
 
         duration = time.monotonic() - start_time
+        if self._goal_achieved:
+            status = "goal_achieved"
+        elif self._aborted:
+            status = "aborted"
+        elif failed_objectives:
+            status = "failed"
+        else:
+            status = "complete"
         return EngagementResult(
             engagement_id=engagement_id,
-            status="goal_achieved" if self._goal_achieved else "aborted" if self._aborted else "complete",
+            status=status,
             phases_completed=[],
             total_findings=len(self._memory.get_findings(engagement_id=engagement_id)),
             duration_seconds=duration,
             cost_summary={},
+            failed_objectives=failed_objectives,
         )
 
     async def _plan(self, engagement, target_type, engagement_id: str) -> ExecutionPlan:
