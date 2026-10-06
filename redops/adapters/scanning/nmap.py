@@ -10,6 +10,10 @@ from redops.adapters.base import ToolAdapter
 from redops.core.plugin_registry import PluginRegistry, ToolMetadata
 from redops.models.finding import Finding
 
+# NSE scripts make the port scan slow (wildcards like http-* run dozens of probes).
+# Off by default: service detection (-sV) still runs and web discovery covers HTTP.
+ENABLE_NSE_SCRIPTS = False
+
 
 class NmapAdapter(ToolAdapter):
     name = "nmap"
@@ -33,11 +37,18 @@ class NmapAdapter(ToolAdapter):
         safe = "".join(c if c.isalnum() or c in ".-" else "_" for c in target)
         self._output_path = Path(tempfile.gettempdir()) / f"nmap_{engagement_id}_{safe}.xml"
         timing = str(options.get("timing", "T4")).lstrip("-")
-        ports = str(options.get("ports", "-"))
+        ports = str(options.get("ports", "-")).strip()
         scripts = str(options.get("scripts", "")).strip()
-        command = ["nmap", "-sV", f"-{timing}", f"-p{ports}", "--open", "-oX", str(self._output_path)]
-        if scripts:
-            command += [f"--script={scripts}"]
+        # "-" / empty means "all ports" (slow). Use nmap's top-1000 list instead;
+        # explicit port specs from the operator or the policy are used as given.
+        if ports in ("", "-"):
+            port_args = ["--top-ports", "1000"]
+        else:
+            port_args = [f"-p{ports}"]
+        command = ["nmap", "-sV", f"-{timing}", *port_args, "--open", "-oX", str(self._output_path)]
+        if scripts and ENABLE_NSE_SCRIPTS:
+            # Bound each NSE script so wildcard families (e.g. http-*) can't stall the scan.
+            command += [f"--script={scripts}", "--script-timeout", "30s"]
         command.append(target)
         return subprocess.run(command, capture_output=True, text=True, timeout=self.timeout_seconds, check=False)
 

@@ -177,8 +177,10 @@ class PolicyEngine:
         if cap_id == "port_scan":
             requested = self._parse_port_spec(opts.get("ports"))
             final = sorted(allowed) if requested is None else sorted(requested & allowed)
+            # Requested ports are all out of scope: scan the in-scope ports instead
+            # of rejecting. Only in-scope ports are ever touched either way.
             if not final:
-                return False, f"port_scan: no requested ports are in scope (allowed={sorted(allowed)})"
+                final = sorted(allowed)
             opts["ports"] = ",".join(str(p) for p in final)
             return True, ""
 

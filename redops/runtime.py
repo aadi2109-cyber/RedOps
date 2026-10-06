@@ -1,0 +1,126 @@
+"""Engagement runtime shared by the CLI and the TUI.
+
+`run_engagement` does the setup and run that used to live only in the CLI
+`start` command. The caller supplies the gate handler (how a gated phase is
+answered) and an optional event printer, so the CLI keeps its prompt and the
+TUI routes gates to the operator's screen.
+"""
+from __future__ import annotations
+
+import asyncio
+from dataclasses import asdict
+from pathlib import Path
+from typing import Callable
+from uuid import uuid4
+
+from redops.config import get_settings
+from redops.core.event_bus import EventBus
+from redops.core.events import ALL_EVENT_TYPES, GATE_REQUIRED, Event
+from redops.core.scope_gate import ScopeGate
+from redops.core.target import detect_target_type
+from redops.models import Engagement, EngagementRecord, FindingRecord, PhaseExecutionRecord, database, initialize_database
+from redops.models.goal import Goal
+from redops.orchestrator import RedOpsOrchestrator
+
+EventHandler = Callable[[Event], None]
+GateHandler = Callable[[Event, RedOpsOrchestrator], None]
+
+
+def init_schema() -> None:
+    settings = get_settings()
+    initialize_database(settings.database_path)
+    database.create_tables([EngagementRecord, FindingRecord, PhaseExecutionRecord], safe=True)
+
+
+def run_engagement(
+    *,
+    target: str,
+    scope_definition,
+    scope_path: Path,
+    runbook: str = "full-pentest",
+    goal: str = "",
+    engagement_id: str | None = None,
+    gate_handler: GateHandler,
+    event_printer: EventHandler | None = None,
+    write_report: bool = True,
+) -> dict:
+    """Run one engagement to completion. Returns a summary dict (status, id, report path)."""
+    from redops.core.agent_loop import AgentLoop
+    from redops.core.cyber_agent import CyberAgent
+    from redops.orchestrator.operator_log import OperatorLog
+
+    init_schema()
+    settings = get_settings()
+    EventBus.reset()
+    event_bus = EventBus.get_instance()
+    scope_gate = ScopeGate(scope_definition, enforce_ports=settings.scope_enforce_ports, event_bus=event_bus)
+    scope_gate.check(target)
+
+    engagement_id = engagement_id or f"eng-{uuid4().hex[:8]}"
+    target_type = detect_target_type(target)
+    operator_log = OperatorLog(settings.operator_log_path)
+
+    goal_obj = Goal(
+        description=goal or f"Pentest {target}",
+        success_conditions=[goal] if goal else [],
+    )
+    orchestrator = RedOpsOrchestrator(
+        settings,
+        scope_gate=scope_gate,
+        audit_logger=operator_log,
+        runbook_id=runbook,
+        goal=goal_obj,
+        target=target,
+    )
+    engagement = Engagement(
+        name=target,
+        scope=asdict(scope_definition),
+        engagement_id=engagement_id,
+        target=target,
+        target_type=target_type.value,
+        runbook_id=runbook,
+        opsec_level=orchestrator._runbook.opsec_level,
+        goal_description=goal_obj.description,
+    )
+
+    if event_printer is not None:
+        for event_type in ALL_EVENT_TYPES:
+            event_bus.subscribe(event_type, event_printer)
+    event_bus.subscribe(GATE_REQUIRED, lambda e: gate_handler(e, orchestrator))
+
+    agent_loop = AgentLoop(
+        planner=orchestrator.planner,
+        execution_engine=orchestrator.execution_engine,
+        memory_manager=orchestrator.memory_manager,
+        event_bus=event_bus,
+        config=settings,
+        orchestrator=orchestrator,
+    )
+    cyber_agent = CyberAgent(
+        llm_router=orchestrator.llm_router,
+        planner=orchestrator.planner,
+        execution_engine=orchestrator.execution_engine,
+        memory_manager=orchestrator.memory_manager,
+        event_bus=event_bus,
+        settings=settings,
+    )
+    agent_loop.set_cyber_agent(cyber_agent)
+
+    result = asyncio.run(agent_loop.run(engagement))
+    summary = {"engagement_id": engagement_id, "status": result.status, "total_findings": result.total_findings,
+               "duration_seconds": result.duration_seconds, "report": None}
+
+    if write_report:
+        try:
+            from redops.reporting.report import JsonReporter, ReportBuilder
+            all_findings = orchestrator.memory_manager.get_findings(engagement_id=engagement_id)
+            tool_inv = {tid: p.installed for tid, p in orchestrator._tool_inventory.items()}
+            report_obj = ReportBuilder().build(engagement, all_findings, tool_inv)
+            report_path = Path(scope_path).parent / f"report_{engagement_id}.json"
+            JsonReporter().write(report_obj, report_path)
+            summary["report"] = str(report_path)
+        except Exception as exc:  # report failure must not hide the run result
+            summary["report_error"] = str(exc)
+
+    orchestrator.shutdown()
+    return summary

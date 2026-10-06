@@ -163,11 +163,15 @@ class AgentLoop:
         _log = _logging.getLogger(__name__)
         all_findings: list = []
         failed_objectives: list[str] = []
+        last_obj = None
 
-        while not self._aborted and not self._goal_achieved:
+        # Objectives run to completion even after a goal match: findings must still be
+        # investigated. The goal status is kept and reported at the end.
+        while not self._aborted:
             obj = self._orchestrator.get_active_objective()
             if obj is None:
                 break
+            last_obj = obj
 
             obj_desc = getattr(obj, "description", "")
             obj_gate = getattr(obj, "gate", False)
@@ -215,6 +219,10 @@ class AgentLoop:
             if not advanced:
                 break
 
+        # Investigate prioritized findings (per-finding playbooks, exploit steps gated).
+        if not self._aborted and self._cyber_agent is not None:
+            await self._run_investigations(engagement, engagement_id, target_type_str, last_obj)
+
         duration = time.monotonic() - start_time
         if self._goal_achieved:
             status = "goal_achieved"
@@ -233,6 +241,59 @@ class AgentLoop:
             cost_summary={},
             failed_objectives=failed_objectives,
         )
+
+    async def _run_investigations(self, engagement, engagement_id: str, target_type_str: str, objective):
+        """Drain this engagement's findings through the investigator. Returns the DrainReport."""
+        import logging as _logging
+        from redops.core.investigation_driver import InvestigationDriver
+        from redops.core.investigator import StepResult
+        _log = _logging.getLogger(__name__)
+        cyber = self._cyber_agent
+        findings = self._memory.get_findings(engagement_id=engagement_id)
+
+        async def execute(step, finding):
+            result = await cyber._execute_capability(
+                step.capability, dict(step.options), engagement, target_type_str, objective, engagement_id,
+            )
+            new_findings = [f if isinstance(f, dict) else vars(f) for f in result.findings]
+            return StepResult(
+                ok=result.status in ("success", "zero_results"),
+                evidence={"status": result.status},
+                child_findings=new_findings,
+            )
+
+        report = await InvestigationDriver(findings, execute).drain()
+        from redops.core.events import Event, INVESTIGATION_COMPLETED
+        # The ledger only records explicit emit() calls, not bus events, so write it directly.
+        ledger = getattr(self._orchestrator, "_audit", None) if self._orchestrator else None
+        for res in report.results:
+            if ledger is not None:
+                ledger.emit(
+                    "investigation_completed",
+                    engagement_id=engagement_id,
+                    finding_id=res.finding_id,
+                    playbook=res.playbook or "",
+                    new_status=res.new_status,
+                    steps_run=res.steps_run,
+                    pending_approvals=[s.name for s in res.pending_approvals],
+                )
+            self._bus.publish(Event(
+                type=INVESTIGATION_COMPLETED,
+                engagement_id=engagement_id,
+                publisher="investigator",
+                payload={
+                    "finding_id": res.finding_id,
+                    "playbook": res.playbook,
+                    "new_status": res.new_status,
+                    "steps_run": res.steps_run,
+                    "pending_approvals": [s.name for s in res.pending_approvals],
+                },
+            ))
+        _log.info(
+            "[Investigate] investigated=%d verified=%d blocked=%d pending_approval=%d",
+            len(report.investigated), len(report.verified), len(report.blocked), len(report.pending),
+        )
+        return report
 
     async def _plan(self, engagement, target_type, engagement_id: str) -> ExecutionPlan:
         from redops.core.planner import PlannerInput

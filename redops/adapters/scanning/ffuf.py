@@ -20,6 +20,8 @@ BUILTIN_WORDLIST_SENTINEL = "builtin"
 _WORDLIST_CANDIDATES = [
     "/usr/share/seclists/Discovery/Web-Content/common.txt",
     "/usr/share/seclists/Discovery/Web-Content/raft-small-words.txt",
+    "/snap/seclists/current/Discovery/Web-Content/common.txt",
+    "/snap/seclists/current/Discovery/Web-Content/raft-small-words.txt",
     "/usr/share/wordlists/dirb/common.txt",
     "/usr/share/dirb/wordlists/common.txt",
 ]

@@ -6,6 +6,12 @@ Relation types:
   affects       — a CVE/vulnerability affects a service/version fact
   param_of      — a web_form/web_param fact lives under a web_path fact
   hosted_on     — a web_path or service is hosted on an open_port fact
+  enables       — a verified finding is an input to another (e.g. disclosure -> exploit)
+  requires      — a finding's exploit needs a precondition finding to hold first
+  yields        — a verified finding produces new access (e.g. SQLi -> credentials)
+
+Chain edges (enables/requires/yields) must only be added when both ends have
+evidence; the investigator enforces this, not the store.
 
 The corroboration edge also bumps trust_score on both linked facts via FactStore.
 """
@@ -22,6 +28,9 @@ CORROBORATES = "corroborates"
 AFFECTS = "affects"
 PARAM_OF = "param_of"
 HOSTED_ON = "hosted_on"
+ENABLES = "enables"
+REQUIRES = "requires"
+YIELDS = "yields"
 
 _TRUST_CORROBORATION_BUMP = 0.3
 

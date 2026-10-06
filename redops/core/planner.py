@@ -188,7 +188,7 @@ class Planner:
         try:
             # If DecisionEngine is available, use Laya-based scoring
             if self._decision:
-                ctx = self._memory.get_planning_context(max_tokens=2000)
+                ctx = self._memory.get_planning_context(max_tokens=2000, engagement_id=engagement_id)
                 obj_desc = getattr(input.objective, "description", "the current objective")
                 
                 # Laya scores the candidates
@@ -232,7 +232,7 @@ class Planner:
                 return ranked, llm_options
 
             # Fallback to original LLM ranking if no DecisionEngine
-            ctx = self._memory.get_planning_context(max_tokens=2000)
+            ctx = self._memory.get_planning_context(max_tokens=2000, engagement_id=engagement_id)
         except Exception as exc:
             logger.warning("LLM ranking failed, using natural order: %s", exc)
             return candidates, {}

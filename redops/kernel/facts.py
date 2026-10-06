@@ -398,8 +398,9 @@ class FactStore:
 
         return title or target
 
-    def get_planning_context(self, max_tokens: int = 4000) -> PlanningContext:
-        runs = self.get_capability_run_history()
+    def get_planning_context(self, max_tokens: int = 4000, engagement_id: str | None = None) -> PlanningContext:
+        # Scope to one engagement: findings from earlier targets must not steer the LLM.
+        runs = self.get_capability_run_history(engagement_id=engagement_id)
         completed = [c for c, statuses in runs.items() if "success" in statuses]
         zero = [c for c, statuses in runs.items() if statuses and all(s == "zero_results" for s in statuses)]
         failed = [c for c, statuses in runs.items() if any(s in ("error", "timeout") for s in statuses)]
@@ -413,7 +414,7 @@ class FactStore:
             cap_lines.append(f"  FAILED: {', '.join(failed)}")
         cap_section = "\n".join(cap_lines) if cap_lines else "  (none yet)"
 
-        all_findings = self.get_findings()
+        all_findings = self.get_findings(engagement_id=engagement_id)
         by_type: dict[str, list] = {}
         for f in all_findings:
             ftype = getattr(f, "type", "unknown") or "unknown"

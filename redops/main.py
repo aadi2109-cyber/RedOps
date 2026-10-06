@@ -80,19 +80,32 @@ def _cli_event_handler(event: Event) -> None:
     log_line(event.type[:8], summary)
 
 
+# (engagement_id, phase) pairs the operator declined. Each blocked exploit step
+# re-raises the gate, so a decline is remembered instead of asking again.
+_DECLINED_GATES: set[tuple[str, str]] = set()
+
+
+def _decline(orchestrator: RedOpsOrchestrator, engagement_id: str, phase: str) -> None:
+    _DECLINED_GATES.add((engagement_id, phase))
+    orchestrator.decline_gate(engagement_id, phase)
+
+
 def _gate_handler(event: Event, orchestrator: RedOpsOrchestrator) -> None:
-    phase = event.payload.get("phase", event.payload.get("reason", "?"))
+    phase = str(event.payload.get("phase", event.payload.get("reason", "?")))
+    key = (event.engagement_id, phase)
+    if key in _DECLINED_GATES:
+        return
     log_line("GATE", f"{phase}")
     log_line("GATE", "Proceed? [y/n]:")
     try:
         answer = input().strip().lower()
-        if answer == "y":
-            orchestrator.approve_gate(event.engagement_id, str(phase))
-        else:
-            orchestrator.abort(event.engagement_id)
     except EOFError:
-        log_line("GATE", "Non-interactive mode — auto-rejecting gate")
-        orchestrator.abort(event.engagement_id)
+        log_line("GATE", "Non-interactive mode — gate declined; read-only steps continue")
+        answer = "n"
+    if answer == "y":
+        orchestrator.approve_gate(event.engagement_id, phase)
+    else:
+        _decline(orchestrator, event.engagement_id, phase)
 
 
 @app.command()
@@ -103,92 +116,24 @@ def start(
     goal: str = typer.Option("", "--goal", help="Goal description for the engagement"),
     engagement_id: str | None = typer.Option(None, "--engagement-id"),
 ) -> None:
+    from redops.runtime import run_engagement
     try:
-        init_schema()
-        settings = get_settings()
         scope_definition = load_scope(scope)
-        EventBus.reset()
-        event_bus = EventBus.get_instance()
-        scope_gate = ScopeGate(scope_definition, enforce_ports=settings.scope_enforce_ports, event_bus=event_bus)
-        scope_gate.check(target)
-
-        engagement_id = engagement_id or f"eng-{uuid4().hex[:8]}"
-        target_type = detect_target_type(target)
-
-        from redops.orchestrator.operator_log import OperatorLog
-        operator_log = OperatorLog(settings.operator_log_path)
-
-        # Build goal object
-        goal_obj = Goal(
-            description=goal or f"Pentest {target}",
-            success_conditions=[goal] if goal else [],
-        )
-
-        orchestrator = RedOpsOrchestrator(
-            settings,
-            scope_gate=scope_gate,
-            audit_logger=operator_log,
-            runbook_id=runbook,
-            goal=goal_obj,
+        summary = run_engagement(
             target=target,
-        )
-
-        engagement = Engagement(
-            name=target,
-            scope=asdict(scope_definition),
+            scope_definition=scope_definition,
+            scope_path=scope,
+            runbook=runbook,
+            goal=goal,
             engagement_id=engagement_id,
-            target=target,
-            target_type=target_type.value,
-            runbook_id=runbook,
-            opsec_level=orchestrator._runbook.opsec_level,
-            goal_description=goal_obj.description,
+            gate_handler=_gate_handler,
+            event_printer=_cli_event_handler,
         )
-
-        for event_type in ALL_EVENT_TYPES:
-            event_bus.subscribe(event_type, _cli_event_handler)
-        event_bus.subscribe(GATE_REQUIRED, lambda e: _gate_handler(e, orchestrator))
-
-        from redops.core.agent_loop import AgentLoop
-        from redops.core.cyber_agent import CyberAgent
-        agent_loop = AgentLoop(
-            planner=orchestrator.planner,
-            execution_engine=orchestrator.execution_engine,
-            memory_manager=orchestrator.memory_manager,
-            event_bus=event_bus,
-            config=settings,
-            orchestrator=orchestrator,
-        )
-        cyber_agent = CyberAgent(
-            llm_router=orchestrator.llm_router,
-            planner=orchestrator.planner,
-            execution_engine=orchestrator.execution_engine,
-            memory_manager=orchestrator.memory_manager,
-            event_bus=event_bus,
-            settings=settings,
-        )
-        agent_loop.set_cyber_agent(cyber_agent)
-
-        log_line("INFO", f"Engagement {engagement_id} | target={target} | type={target_type.value} | runbook={runbook}")
-        log_line("INFO", f"Goal: {goal_obj.description}")
-        result = asyncio.run(agent_loop.run(engagement))
-        log_line("DONE", (
-            f"status={result.status} | findings={result.total_findings} "
-            f"| duration={result.duration_seconds:.1f}s"
-        ))
-
-        # Auto-generate JSON report next to the scope file
-        try:
-            from redops.reporting.report import ReportBuilder, JsonReporter
-            all_findings = orchestrator.memory_manager.get_findings(engagement_id=engagement_id)
-            tool_inv = {tid: p.installed for tid, p in orchestrator._tool_inventory.items()}
-            report_obj = ReportBuilder().build(engagement, all_findings, tool_inv)
-            report_path = scope.parent / f"report_{engagement_id}.json"
-            JsonReporter().write(report_obj, report_path)
-            log_line("INFO", f"Report: {report_path}")
-        except Exception as rep_exc:
-            log_line("WARN", f"Report generation failed: {rep_exc}")
-
-        orchestrator.shutdown()
+        log_line("DONE", f"status={summary['status']} | findings={summary['total_findings']} | duration={summary['duration_seconds']:.1f}s")
+        if summary.get("report"):
+            log_line("INFO", f"Report: {summary['report']}")
+        elif summary.get("report_error"):
+            log_line("WARN", f"Report generation failed: {summary['report_error']}")
     except ScopeViolation as exc:
         log_line("ERROR", f"SCOPE VIOLATION: {exc}")
         raise typer.Exit(code=1) from exc

@@ -189,7 +189,7 @@ class CyberAgent:
         successful_runs = 0  # tools that actually ran (success or zero_results)
 
         for iteration in range(_MAX_ITERATIONS):
-            ctx = self._memory.get_planning_context(max_tokens=2000)
+            ctx = self._memory.get_planning_context(max_tokens=2000, engagement_id=engagement_id)
             ctx_text = getattr(ctx, "text", str(ctx))
 
             choice = self._llm_pick_tool(goal_description, obj_desc, done_when, ctx_text)

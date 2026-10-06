@@ -1,0 +1,7 @@
+domains:
+  - localhost
+cidr_ranges:
+  - 127.0.0.0/8
+  - ::1/128
+allowed_ports:
+  - 32768

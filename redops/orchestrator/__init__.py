@@ -16,6 +16,7 @@ from redops.core.events import (
     OBJECTIVE_STARTED,
     OPERATOR_ABORTED,
     OPERATOR_APPROVED,
+    OPERATOR_DECLINED,
     OPERATOR_GUIDED,
     OPERATOR_PIVOTED,
     Event,
@@ -249,6 +250,10 @@ class RedOpsOrchestrator:
             return
         finding_id = event.payload.get("finding_id")
         finding_data = event.payload.get("finding", {})
+        # Informational recon (open ports, discovered paths) never satisfies a goal;
+        # a goal needs a finding that actually demonstrates something.
+        if str(finding_data.get("severity", "info")).lower() == "info":
+            return
         for condition in self.goal.success_conditions:
             if self._condition_met(condition, finding_data):
                 self.goal.achieved = True
@@ -366,6 +371,16 @@ class RedOpsOrchestrator:
     def approve_gate(self, engagement_id: str, phase: str) -> None:
         self.event_bus.publish(Event(
             type=OPERATOR_APPROVED,
+            engagement_id=engagement_id,
+            publisher="orchestrator",
+            payload={"phase": phase},
+        ))
+
+    def decline_gate(self, engagement_id: str, phase: str) -> None:
+        """Operator declined a gated phase. Only that phase's gated steps stay blocked;
+        the run continues, including read-only investigation."""
+        self.event_bus.publish(Event(
+            type=OPERATOR_DECLINED,
             engagement_id=engagement_id,
             publisher="orchestrator",
             payload={"phase": phase},
