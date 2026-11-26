@@ -45,11 +45,13 @@ class Settings(BaseSettings):
     ollama_cloud_base_url: str = "https://ollama.com"
     local_code_model: str = "deepseek-coder:6.7b"
     local_reasoning_model: str = "llama3.1:latest"
-    cloud_model: str = "gpt-oss:20b-cloud"
-    cloud_provider: str = "ollama"
+    cloud_model: str = "liquid/lfm-3-1.7b:free"
+    cloud_provider: str = "openrouter"
     anthropic_api_key: str | None = Field(default=None, repr=False)
     nvidia_api_key: str | None = Field(default=None, repr=False)
     ollama_api_key: str | None = Field(default=None, repr=False)
+    openrouter_api_key: str | None = Field(default=None, repr=False)
+    openrouter_base_url: str = "https://openrouter.ai/api/v1"
     llm_cloud_fallback_policy: str = "warn_and_fallback"
     phase_failure_policy: str = "halt"
     scope_enforce_ports: bool = True

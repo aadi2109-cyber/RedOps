@@ -116,6 +116,28 @@ CAPABILITY_REGISTRY: dict[str, Capability] = {
 }
 
 
+# Binary/adapter names (what an LLM tool-calling loop or operator tends to name
+# a tool) mapped to the capability id that implements it. Single canonical
+# vocabulary: anything resolving a tool/binary name to a capability imports
+# this rather than hand-maintaining its own copy.
+TOOL_ALIASES: dict[str, str] = {
+    "nmap": "port_scan",
+    "subfinder": "subdomain_enum",
+    "amass": "subdomain_enum",
+    "dnsx": "dns_resolution",
+    "ffuf": "web_path_discovery",
+    "form_crawler": "web_param_discovery",
+    "owasp_checker": "web_vuln_scan",
+    "nuclei": "vuln_scan",
+    "nvd_cve": "cve_correlation",
+    "sqlmap": "exploitation",
+}
+
+assert all(cap_id in CAPABILITY_REGISTRY for cap_id in TOOL_ALIASES.values()), (
+    "TOOL_ALIASES references a capability id not in CAPABILITY_REGISTRY"
+)
+
+
 def get_capability(cap_id: str) -> Capability:
     if cap_id not in CAPABILITY_REGISTRY:
         raise KeyError(f"Unknown capability: {cap_id}")

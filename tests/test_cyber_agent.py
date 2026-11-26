@@ -26,7 +26,7 @@ def _make_agent(router, memory=None, engine=None):
     memory.get_snapshot.return_value = MagicMock()
     engine = engine or MagicMock()
     planner = MagicMock()
-    planner._make_task.return_value = MagicMock()
+    planner.make_task.return_value = MagicMock()
     return CyberAgent(router, planner, engine, memory, MagicMock(), MagicMock()), engine, memory
 
 

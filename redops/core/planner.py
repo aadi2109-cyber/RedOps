@@ -319,7 +319,38 @@ class Planner:
         """
         return self._memory.get_completed_capabilities(engagement_id)
 
-    def _make_task(self, cap, input: PlannerInput, llm_options: dict | None = None) -> Task:
+    def make_task(
+        self,
+        capability,
+        engagement,
+        target_type: str,
+        objective: "object | None" = None,
+        operator_notes: list[str] | None = None,
+        engagement_id: str = "",
+        llm_options: dict | None = None,
+        rationale: str = "",
+    ) -> Task:
+        """
+        Public seam for building a Task for an already-chosen Capability.
+
+        This is the one place that turns "a capability + context" into a Task —
+        used both by plan()'s own candidate selection and by any other caller
+        (e.g. CyberAgent) that has already picked a capability some other way.
+        No duck-typed proxies: callers pass the real domain objects they have.
+        """
+        planner_input = PlannerInput(
+            engagement=engagement,
+            target_type=target_type,
+            objective=objective,
+            memory=None,
+            operator_notes=operator_notes or [],
+            engagement_id=engagement_id,
+        )
+        return self._make_task(capability, planner_input, llm_options, rationale=rationale)
+
+    def _make_task(
+        self, cap, input: PlannerInput, llm_options: dict | None = None, rationale: str | None = None,
+    ) -> Task:
         target = getattr(input.engagement, "target", "") or getattr(input.engagement, "name", "")
         engagement_id = input.engagement_id or getattr(input.engagement, "id", "")
         options = self._build_options(cap, target, engagement_id, input, llm_options or {})
@@ -333,7 +364,7 @@ class Planner:
             engagement_id=engagement_id,
             options=options,
             expected_finding_type=cap.finding_types[0] if cap.finding_types else None,
-            rationale=getattr(cap, "_rank_rationale", "") or "",
+            rationale=rationale if rationale is not None else (getattr(cap, "_rank_rationale", "") or ""),
         )
 
     def _build_options(

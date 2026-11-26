@@ -21,6 +21,7 @@ import json
 import logging
 from dataclasses import dataclass, field
 
+from redops.core.capability_registry import TOOL_ALIASES as _TOOL_ALIASES
 from redops.llm.base import CompletionOptions, LLMTransportError
 
 logger = logging.getLogger(__name__)
@@ -77,22 +78,6 @@ _TOOL_LIST = [
         "options": '{"port": 80, "path": "/login.php", "level": 1, "risk": 1}',
     },
 ]
-
-# Binary / adapter ids the LLM tends to answer with instead of the capability id
-# it was asked for (the tool descriptions name the binary). Each maps to the
-# capability that adapter implements, per the PluginRegistry registrations.
-_TOOL_ALIASES: dict[str, str] = {
-    "nmap": "port_scan",
-    "subfinder": "subdomain_enum",
-    "amass": "subdomain_enum",
-    "dnsx": "dns_resolution",
-    "ffuf": "web_path_discovery",
-    "form_crawler": "web_param_discovery",
-    "owasp_checker": "web_vuln_scan",
-    "nuclei": "vuln_scan",
-    "nvd_cve": "cve_correlation",
-    "sqlmap": "exploitation",
-}
 
 _TOOL_PROMPT_TEMPLATE = """\
 ENGAGEMENT GOAL: {goal}
@@ -271,12 +256,19 @@ class CyberAgent:
         self, cap_id: str, options: dict, engagement, target_type, objective, engagement_id: str,
     ):
         """Run one capability through the ExecutionEngine and record a successful run."""
+        from redops.core.capability_registry import get_capability
+
         options = dict(options)
         options["engagement_id"] = engagement_id
-        task = self._planner._make_task(
-            _CapabilityProxy(cap_id, options),
-            _PlannerInputProxy(engagement, target_type, objective, self._memory.get_snapshot(), engagement_id),
+        capability = get_capability(cap_id)
+        task = self._planner.make_task(
+            capability,
+            engagement,
+            target_type,
+            objective=objective,
+            engagement_id=engagement_id,
             llm_options=options,
+            rationale=f"CyberAgent selected {cap_id}",
         )
         result = await self._engine.execute_task(task)
         if result.status in ("success", "zero_results"):
@@ -406,28 +398,3 @@ class CyberAgent:
         return self._router.get_provider(decision.route)
 
 
-class _CapabilityProxy:
-    """Minimal duck-type shim so Planner._make_task can accept a tool choice."""
-    def __init__(self, cap_id: str, options: dict) -> None:
-        self.id = cap_id
-        self._options = options
-        # Copy key Capability attributes expected by _make_task
-        from redops.core.capability_registry import get_capability
-        cap = get_capability(cap_id)
-        self.phase = cap.phase if cap else "scanning"
-        self.finding_types = cap.finding_types if cap else []
-        self.opsec_min = cap.opsec_min if cap else "CAUTIOUS"
-        self.parallelisable = False
-        self.requires = cap.requires if cap else []
-        self._rank_rationale = f"CyberAgent selected {cap_id}"
-
-
-class _PlannerInputProxy:
-    """Minimal duck-type shim for PlannerInput when called from CyberAgent."""
-    def __init__(self, engagement, target_type, objective, memory_snapshot, engagement_id: str) -> None:
-        self.engagement = engagement
-        self.target_type = target_type
-        self.objective = objective
-        self.memory = memory_snapshot
-        self.operator_notes = []
-        self.engagement_id = engagement_id

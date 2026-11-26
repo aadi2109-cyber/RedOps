@@ -1,4 +1,6 @@
 .redops-venv/
+.redops-venv-linux/
+venv/
 __pycache__/
 *.pyc
 *.pyo
@@ -8,3 +10,6 @@ data/
 *.log
 report_*.json
 .env
+.claude/
+agent_context_files/
+test_reports/

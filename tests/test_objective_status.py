@@ -41,7 +41,9 @@ def _agent(provider_texts, engine_results):
     memory.get_completed_capabilities.return_value = []
 
     planner = MagicMock()
-    planner._make_task.side_effect = lambda cap, inp, llm_options=None: MagicMock(capability=cap.id)
+    planner.make_task.side_effect = (
+        lambda cap, engagement, target_type, **kw: MagicMock(capability=cap.id)
+    )
 
     engine = MagicMock()
     if callable(engine_results):

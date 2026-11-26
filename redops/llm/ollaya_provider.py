@@ -5,18 +5,20 @@ import logging
 
 import requests
 
-from redops.llm.base import LLMProvider, CompletionOptions
-
 logger = logging.getLogger(__name__)
 
 
-class OllayaProvider(LLMProvider):
+class OllayaProvider:
     """
-    "Laya" decision-model shim: asks a real Ollama model (local by default) a
+    "Laya" decision-model adapter: asks a real Ollama model (local by default) a
     typed yes/no question and extracts a calibrated probability, instead of a
     free-form completion. There is no separate decision-model server — this
     uses Ollama's standard /api/generate with format="json" to force a
     structured, parseable answer out of whatever chat model is configured.
+
+    Deliberately not an LLMProvider: Laya's interface is decide(), not
+    complete() — a different module with a different shape, not a provider
+    that happens to answer differently.
     """
 
     def __init__(self, base_url: str = "http://localhost:11434", api_key: str | None = None) -> None:
@@ -28,13 +30,6 @@ class OllayaProvider(LLMProvider):
         if self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key}"
         return headers
-
-    def complete(self, prompt: str, model: str, options: CompletionOptions) -> str:
-        """
-        Laya doesn't 'complete' text. It answers typed questions.
-        This method is a shim for compatibility; use 'decide' instead.
-        """
-        return "Laya is a decision model. Use the decide() method."
 
     def is_available(self) -> bool:
         """Check if the underlying Ollama server is reachable."""

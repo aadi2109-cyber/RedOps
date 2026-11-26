@@ -1,0 +1,20 @@
+FROM python:3.12-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    nmap sqlmap \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY ffuf-bin /usr/local/bin/ffuf
+RUN chmod +x /usr/local/bin/ffuf
+
+WORKDIR /app
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY . .
+
+ENV REDOPS_DATABASE_PATH=/tmp/redops-test.sqlite3 \
+    REDOPS_OPERATOR_LOG_PATH=/tmp/redops-test-operator.log.jsonl
+
+CMD ["python", "-m", "pytest", "tests/", "-v"]

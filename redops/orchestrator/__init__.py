@@ -94,13 +94,11 @@ class RedOpsOrchestrator:
 
         # Decision Engine (Laya + Cloud): Laya runs against the local Ollama
         # instance — it's the cheap, fast "System 1" calibrated check, not the
-        # cloud model used for heavier reasoning.
-        from redops.llm.ollaya_provider import OllayaProvider
+        # cloud model used for heavier reasoning. Both providers come from
+        # LLMRouter, the one seam that knows how to build a provider from settings.
         self.decision_engine = DecisionEngine(
             cloud_provider=self.llm_router.get_provider("CLOUD"),
-            decision_provider=OllayaProvider(
-                base_url=getattr(settings, "ollama_base_url", "http://localhost:11434"),
-            ),
+            decision_provider=self.llm_router.get_provider("DECISION"),
             cloud_model=getattr(settings, "cloud_model", "gpt-oss:20b-cloud"),
             decision_model=getattr(settings, "local_reasoning_model", "llama3.1:latest"),
         )

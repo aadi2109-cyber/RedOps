@@ -37,6 +37,7 @@ _COST_PER_1K = {
     ("ollama", "deepseek-coder:6.7b"): 0.0,
     ("ollama", "dolphin-mistral"): 0.0,
     ("ollama", "nemotron-3-super:cloud"): 0.0,
+    ("openrouter", "liquid/lfm-3-1.7b:free"): 0.0,
 }
 
 
@@ -118,6 +119,14 @@ class LLMRouter:
         from redops.llm.anthropic_provider import AnthropicProvider
         from redops.llm.ollama_provider import OllamaProvider
         from redops.llm.nvidia_provider import NvidiaProvider
+        from redops.llm.openrouter_provider import OpenRouterProvider
+        from redops.llm.ollaya_provider import OllayaProvider
+
+        if route == "DECISION":
+            # Laya (System 1): always the local Ollama instance, never cloud-routed.
+            return OllayaProvider(
+                base_url=getattr(self.settings, "ollama_base_url", "http://localhost:11434"),
+            )
 
         if route == "CLOUD":
             provider_name = getattr(self.settings, "cloud_provider", "ollama")
@@ -125,6 +134,11 @@ class LLMRouter:
                 return AnthropicProvider(getattr(self.settings, "anthropic_api_key", None))
             if provider_name == "nvidia":
                 return NvidiaProvider(getattr(self.settings, "nvidia_api_key", None))
+            if provider_name == "openrouter":
+                return OpenRouterProvider(
+                    api_key=getattr(self.settings, "openrouter_api_key", None),
+                    base_url=getattr(self.settings, "openrouter_base_url", "https://openrouter.ai/api/v1"),
+                )
             if provider_name == "ollama":
                 return OllamaProvider(
                     base_url=getattr(self.settings, "ollama_cloud_base_url", "https://ollama.com"),
