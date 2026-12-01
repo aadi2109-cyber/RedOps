@@ -1,0 +1,85 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "redops"
+version = "0.3.0"
+description = "Scope-enforced, policy-gated red-team engagement agent"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic>=2.7",
+    "pydantic-settings>=2.3",
+    "PyYAML>=6.0",
+    "peewee>=3.17",
+    "structlog>=24.1",
+    "typer>=0.12",
+    "anthropic>=0.40",
+    "requests>=2.31",
+    "textual>=0.58",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+    "mypy>=1.10",
+    "types-PyYAML",
+    "types-requests",
+    "build>=1.2",
+]
+
+[project.scripts]
+redops = "redops.main:app"
+
+[tool.setuptools.packages.find]
+include = ["redops*"]
+
+[tool.setuptools.package-data]
+redops = ["prompts/**/*.yaml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py312"
+
+[tool.ruff.lint]
+# Correctness-only gate: syntax errors, undefined names, invalid constructs.
+# Widen (F401, F841, ...) once the existing unused-import debt is cleaned up;
+# some "unused" imports register plugins as a side effect, so do not blind-fix.
+select = ["E9", "F63", "F7", "F82"]
+
+[tool.mypy]
+python_version = "3.12"
+files = ["redops"]
+ignore_missing_imports = true
+
+# Known type debt. These modules fail mypy today; the gate covers everything else.
+# Shrink this list as modules are fixed; do not add to it.
+[[tool.mypy.overrides]]
+module = [
+    "redops.adapters.exploitation.sqlmap",
+    "redops.adapters.recon.ffuf_stub",
+    "redops.core.agent_loop",
+    "redops.core.execution_engine",
+    "redops.core.finding_lifecycle",
+    "redops.core.investigation_driver",
+    "redops.core.planner",
+    "redops.core.policy",
+    "redops.core.scope_aware_http",
+    "redops.core.tool_discovery",
+    "redops.kernel.facts",
+    "redops.llm.ollaya_provider",
+    "redops.main",
+    "redops.models.finding",
+    "redops.models.phase_result",
+    "redops.operator_view",
+    "redops.orchestrator.state_machine",
+    "redops.persistence",
+    "redops.reporting.report",
+    "redops.runtime",
+    "redops.tui.app"
+]
+ignore_errors = true

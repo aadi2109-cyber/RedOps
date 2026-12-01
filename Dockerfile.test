@@ -27,10 +27,8 @@ RUN set -eux; \
 
 WORKDIR /app
 
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
-
 COPY . .
+RUN pip install --no-cache-dir -c constraints.txt -e ".[dev]"
 
 ENV REDOPS_DATABASE_PATH=/tmp/redops-test.sqlite3 \
     REDOPS_OPERATOR_LOG_PATH=/tmp/redops-test-operator.log.jsonl
