@@ -1,6 +1,6 @@
 # 11 — Build regression and local-fixture end-to-end test coverage
 
-Status: open
+Status: claimed
 Agent: QA Agent
 Priority: P1
 Type: task
@@ -33,3 +33,4 @@ Tests should be added alongside implementation where possible; final E2E depends
 
 
 ## Comments
+- 2026-12-01: Audited existing coverage against the list: scope/redirect/port/IP/denied-network/DNS tests (`test_scope_aware_http.py`), planner/CyberAgent parity (`test_task_contract.py`), timeout/cancellation (`test_execution_supervision.py`) and adapter outcomes (`test_adapter_results.py`) were already added with tickets 01-04, 08. New: `tests/fixture_support.py` and `tests/test_e2e_fixture.py` (preview, confirmation refusal, gate approval/decline, persisted evidence, report, ledger, replay timeline, out-of-scope port never contacted, determinism), plus `docs/testing.md` mapping risks to tests. Not covered end to end: cancelling a full run mid-flight (covered at engine/adapter level).
