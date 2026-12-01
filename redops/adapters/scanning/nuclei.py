@@ -7,6 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from redops.adapters.base import ToolAdapter
+from redops.adapters.results import ErrorKind
 from redops.core.plugin_registry import PluginRegistry, ToolMetadata
 from redops.models.finding import Finding
 
@@ -54,6 +55,7 @@ class NucleiAdapter(ToolAdapter):
 
     def parse(self, raw: str) -> list[dict]:
         results = []
+        bad_lines = 0
         for line in raw.splitlines():
             line = line.strip()
             if not line:
@@ -61,7 +63,11 @@ class NucleiAdapter(ToolAdapter):
             try:
                 results.append(json.loads(line))
             except json.JSONDecodeError:
-                continue
+                bad_lines += 1
+        if bad_lines:
+            self.report.warn(f"nuclei: {bad_lines} output line(s) were not valid JSON and were skipped")
+            if not results:
+                self.report.mark_output_unusable(ErrorKind.PARSE, "nuclei output contained no valid JSON")
         return results
 
     def normalize(self, parsed: list[dict]) -> list[dict]:

@@ -288,7 +288,7 @@ class FactStore:
     def get_completed_capabilities(self, engagement_id: str) -> list[str]:
         rows = self._conn.execute(
             "SELECT DISTINCT capability_id FROM mm_capability_runs "
-            "WHERE engagement_id=? AND status IN ('success', 'zero_results')",
+            "WHERE engagement_id=? AND status IN ('success', 'zero_results', 'partial')",
             (engagement_id,),
         ).fetchall()
         return [r[0] for r in rows]
@@ -402,12 +402,15 @@ class FactStore:
         # Scope to one engagement: findings from earlier targets must not steer the LLM.
         runs = self.get_capability_run_history(engagement_id=engagement_id)
         completed = [c for c, statuses in runs.items() if "success" in statuses]
+        partial = [c for c, statuses in runs.items() if "partial" in statuses and c not in completed]
         zero = [c for c, statuses in runs.items() if statuses and all(s == "zero_results" for s in statuses)]
         failed = [c for c, statuses in runs.items() if any(s in ("error", "timeout") for s in statuses)]
 
         cap_lines = []
         if completed:
             cap_lines.append(f"  COMPLETED: {', '.join(completed)}")
+        if partial:
+            cap_lines.append(f"  PARTIAL (some operations failed; coverage incomplete): {', '.join(partial)}")
         if zero:
             cap_lines.append(f"  ZERO RESULTS: {', '.join(zero)}")
         if failed:

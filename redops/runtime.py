@@ -110,12 +110,24 @@ def run_engagement(
     summary = {"engagement_id": engagement_id, "status": result.status, "total_findings": result.total_findings,
                "duration_seconds": result.duration_seconds, "report": None}
 
+    # Surface runs that did not fully cover their target so a CLI user is never
+    # told a scan "completed" when some of it failed, timed out or was cancelled.
+    incomplete = orchestrator.execution_engine.incomplete_coverage(engagement_id)
+    summary["incomplete_runs"] = [
+        {"capability": c["capability"], "tool": c["tool"], "outcome": c["result"]["outcome"],
+         "failed": c["result"]["failed"], "attempted": c["result"]["attempted"]}
+        for c in incomplete
+    ]
+
     if write_report:
         try:
             from redops.reporting.report import JsonReporter, ReportBuilder
             all_findings = orchestrator.memory_manager.get_findings(engagement_id=engagement_id)
             tool_inv = {tid: p.installed for tid, p in orchestrator._tool_inventory.items()}
-            report_obj = ReportBuilder().build(engagement, all_findings, tool_inv)
+            report_obj = ReportBuilder().build(
+                engagement, all_findings, tool_inv,
+                coverage=orchestrator.execution_engine.coverage(engagement_id),
+            )
             report_path = Path(scope_path).parent / f"report_{engagement_id}.json"
             JsonReporter().write(report_obj, report_path)
             summary["report"] = str(report_path)

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from redops.adapters.results import USABLE_STATUSES
+
 import asyncio
 import time
 from dataclasses import dataclass, field
@@ -110,11 +112,13 @@ class AgentLoop:
             any_success = False
             for r in results:
                 all_findings.extend(r.findings)
-                if r.status == "success":
+                if r.status in ("success", "partial"):
                     any_success = True
                     self._consecutive_failures = 0
                     task = next((t for t in plan.tasks if t.id == r.task_id), None)
-                    if task and task.phase not in phases_completed:
+                    # A phase only counts as completed on full coverage; a partial
+                    # run produced usable results but is not "done".
+                    if r.status == "success" and task and task.phase not in phases_completed:
                         phases_completed.append(task.phase)
                 elif r.status in ("tool_error", "timeout", "parse_error"):
                     self._consecutive_failures += 1
@@ -257,7 +261,7 @@ class AgentLoop:
             )
             new_findings = [f if isinstance(f, dict) else vars(f) for f in result.findings]
             return StepResult(
-                ok=result.status in ("success", "zero_results"),
+                ok=result.status in ("success", "zero_results"),  # partial is not a clean pass
                 evidence={"status": result.status},
                 child_findings=new_findings,
             )
@@ -337,16 +341,17 @@ class AgentLoop:
             for finding in result.findings:
                 self._memory.write_finding(finding)
             # Record successful capability run for graph traversal
-            if result.status in ("success", "zero_results"):
+            if result.status in USABLE_STATUSES:
                 cap = task_cap_map.get(result.task_id)
                 if cap and engagement_id:
-                    self._memory.record_capability_run(
-                        cap, engagement_id,
-                        status="success" if result.status == "success" else "zero_results",
-                    )
+                    self._memory.record_capability_run(cap, engagement_id, status=result.status)
                     # Write a compact phase summary so LLM context stays informative
                     n = len(result.findings)
-                    if result.status == "zero_results":
+                    if result.status == "partial":
+                        r = result.result
+                        summary = (f"{cap}: PARTIAL coverage ({r.completed}/{r.attempted} operations ok, "
+                                   f"{r.failed} failed), {n} findings") if r else f"{cap}: partial, {n} findings"
+                    elif result.status == "zero_results":
                         summary = f"{cap}: ran, no findings"
                     elif n == 0:
                         summary = f"{cap}: completed"

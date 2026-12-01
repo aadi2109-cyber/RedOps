@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import json
 import subprocess
+import http.client
 import urllib.request
 import urllib.parse
 from dataclasses import dataclass
 
 from redops.adapters.base import ToolAdapter
+from redops.adapters.results import ErrorKind
 from redops.core.plugin_registry import PluginRegistry, ToolMetadata
 from redops.models.finding import Finding
 
@@ -68,8 +70,11 @@ class NvdCveAdapter(ToolAdapter):
                             "description": description,
                             "keyword": keyword,
                         })
-            except Exception:
-                pass
+                self.report.record_ok()
+            except (OSError, http.client.HTTPException) as exc:
+                self.report.record_failure(ErrorKind.NETWORK, f"NVD request failed: {type(exc).__name__}: {exc}", keyword)
+            except ValueError as exc:  # includes json.JSONDecodeError
+                self.report.record_failure(ErrorKind.PARSE, f"NVD response was not valid JSON: {exc}", keyword)
         # Return a fake CompletedProcess since we handle output ourselves
         return subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
 

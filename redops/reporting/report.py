@@ -40,9 +40,18 @@ class EngagementReport:
     finding_counts_by_type: dict[str, int] = field(default_factory=dict)
     critical_findings: list[ReportFinding] = field(default_factory=list)
 
+    # One entry per adapter run (capability, tool, target, status, typed result).
+    # A scan is only fully covered when none of these is partial/failed/timed out.
+    coverage: list[dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def incomplete_coverage(self) -> list[dict[str, Any]]:
+        return [c for c in self.coverage if not c.get("result", {}).get("complete", True)]
+
 
 class ReportBuilder:
-    def build(self, engagement, findings: list, tool_inventory: dict[str, bool] | None = None) -> EngagementReport:
+    def build(self, engagement, findings: list, tool_inventory: dict[str, bool] | None = None,
+              coverage: list[dict[str, Any]] | None = None) -> EngagementReport:
         report_findings = []
         for f in findings:
             report_findings.append(ReportFinding(
@@ -93,6 +102,7 @@ class ReportBuilder:
             finding_counts_by_severity=by_sev,
             finding_counts_by_type=by_type,
             critical_findings=critical,
+            coverage=list(coverage or []),
         )
 
 
@@ -112,7 +122,10 @@ class JsonReporter:
                 "by_severity": report.finding_counts_by_severity,
                 "by_type": report.finding_counts_by_type,
                 "critical_count": len(report.critical_findings),
+                "coverage_complete": not report.incomplete_coverage,
+                "incomplete_runs": len(report.incomplete_coverage),
             },
+            "coverage": report.coverage,
             "tool_inventory": report.tool_inventory,
             "findings": [
                 {
@@ -158,6 +171,20 @@ class MarkdownReporter:
             if count:
                 emoji = self._SEV_EMOJI.get(sev, "")
                 lines.append(f"| {emoji} {sev.capitalize()} | {count} |")
+
+        if report.coverage:
+            lines += ["", "## Coverage", ""]
+            if report.incomplete_coverage:
+                lines.append("**Coverage is incomplete: results below may be missing findings.**")
+                lines.append("")
+            lines += ["| Capability | Tool | Outcome | Operations ok / attempted | First error |",
+                      "|---|---|---|---|---|"]
+            for c in report.coverage:
+                r = c.get("result", {})
+                errs = r.get("errors") or []
+                first = errs[0]["message"].replace("|", "/") if errs else ""
+                lines.append(f"| {c.get('capability')} | {c.get('tool')} | {r.get('outcome')} | "
+                             f"{r.get('completed')}/{r.get('attempted')} | {first} |")
 
         lines += ["", "## Tool Inventory", ""]
         for tool, installed in sorted(report.tool_inventory.items()):

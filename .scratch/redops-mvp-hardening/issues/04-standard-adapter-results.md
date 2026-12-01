@@ -1,6 +1,6 @@
 # 04 — Standardize adapter outcomes and preserve partial failures
 
-Status: open
+Status: claimed
 Agent: Adapter Quality Agent
 Priority: P1
 Type: task
@@ -32,3 +32,4 @@ Coordinate schema with Tickets 03, 09, and 10.
 
 
 ## Comments
+- 2026-12-01: Implemented in `redops/adapters/results.py` (`AdapterOutcome`, `OperationReport`, `AdapterResult`, `ErrorKind`, one retry table) and wired through `ToolAdapter.run_command` / `http_request` and `ExecutionEngine` (`TaskResult.result`, new `partial` status, `coverage()`). Broad `except Exception` removed from the HTTP adapters, `nvd_cve`, `ffuf`, `nmap`, `nuclei`; unexpected exceptions surface as `failed`/`internal`. Coverage appears in reports, CLI and TUI. Decision to review: `partial` satisfies capability prerequisites (findings are usable) but does not mark a phase completed. Docs: `docs/adapter-results.md`. The TUI only shows a run-level notification; per-task state views are ticket 10. Left open for review.

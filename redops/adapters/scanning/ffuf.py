@@ -8,6 +8,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from redops.adapters.base import ToolAdapter
+from redops.adapters.results import ErrorKind
 from redops.core.plugin_registry import PluginRegistry, ToolMetadata
 from redops.models.finding import Finding
 
@@ -144,8 +145,10 @@ class FfufAdapter(ToolAdapter):
                 try:
                     data = json.loads(path.read_text(encoding="utf-8"))
                     all_results.extend(data.get("results", []))
-                except Exception:
-                    pass
+                except (OSError, ValueError) as exc:
+                    self.report.mark_output_unusable(
+                        ErrorKind.PARSE, f"ffuf output file unreadable: {type(exc).__name__}", path.name,
+                    )
         if all_results:
             self._raw_stdout = json.dumps({"results": all_results})
         else:
@@ -160,7 +163,8 @@ class FfufAdapter(ToolAdapter):
             return []
         try:
             payload = json.loads(raw)
-        except json.JSONDecodeError:
+        except json.JSONDecodeError as exc:
+            self.report.mark_output_unusable(ErrorKind.PARSE, f"ffuf JSON could not be parsed: {exc}")
             return []
         results = []
         for item in payload.get("results", []):

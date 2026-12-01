@@ -49,6 +49,11 @@ DEFAULT_MAX_BODY_BYTES = 1024 * 1024
 Resolver = Callable[[str, int], Iterable[str]]
 
 
+# Protocol-level failures (bad status line, truncated body, ...). Re-exported so
+# adapters can catch them without importing http.client themselves.
+HttpProtocolError = http.client.HTTPException
+
+
 class DestinationRejected(ScopeViolation):
     """A request was refused before it was sent because its destination is out of scope."""
 
