@@ -163,6 +163,53 @@ def _ev(bus, type_, payload, eng="e1"):
     bus.publish(Event(type=type_, engagement_id=eng, publisher="test", payload=payload))
 
 
+class TestFailedEngagementStatus(unittest.TestCase):
+    def test_failed_engagement_is_never_complete(self):
+        out, reasons = verdict({"status": "failed", "incomplete_runs": []})
+        self.assertEqual(out, "INCOMPLETE")
+        self.assertIn("engagement failed", reasons)
+
+    def test_complete_and_goal_achieved_are_complete(self):
+        for st in ("complete", "goal_achieved"):
+            self.assertEqual(verdict({"status": st})[0], "complete")
+
+
+class TestSupersededBlocked(unittest.TestCase):
+    def setUp(self):
+        EventBus.reset()
+        self.bus = EventBus.get_instance()
+        self.state = EngagementState("e1")
+        self.state.attach(self.bus)
+
+    def run_task(self, tid, status, cap="web_vuln_scan"):
+        _ev(self.bus, TASK_STARTED, {"task_id": tid, "capability": cap, "target": "app.test"})
+        _ev(self.bus, TASK_COMPLETED if status == "success" else TASK_FAILED,
+            {"task_id": tid, "capability": cap, "target": "app.test", "status": status})
+
+    def test_blocked_then_rerun_after_approval_is_complete(self):
+        self.run_task("a", "gate_blocked")
+        self.run_task("b", "success")
+        self.assertEqual(verdict({"status": "complete"}, self.state), ("complete", []))
+
+    def test_blocked_with_no_rerun_still_counts(self):
+        self.run_task("a", "gate_blocked")
+        out, reasons = verdict({"status": "complete"}, self.state)
+        self.assertEqual(out, "INCOMPLETE")
+        self.assertIn("1 task(s) blocked or declined", reasons)
+
+    def test_rerun_that_fails_is_still_reported(self):
+        self.run_task("a", "gate_blocked")
+        self.run_task("b", "timeout")
+        out, reasons = verdict({"status": "complete"}, self.state)
+        self.assertEqual(out, "INCOMPLETE")
+        self.assertEqual(reasons, ["1 task(s) timed out"])
+
+    def test_other_capability_success_does_not_hide_a_block(self):
+        self.run_task("a", "gate_blocked")
+        self.run_task("b", "success", cap="port_scan")
+        self.assertEqual(verdict({"status": "complete"}, self.state)[0], "INCOMPLETE")
+
+
 class TestEngagementState(unittest.TestCase):
     def setUp(self):
         EventBus.reset()
