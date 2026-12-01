@@ -373,23 +373,13 @@ class RedOpsOrchestrator:
         self._operator_notes.clear()
         return notes
 
-    def approve_gate(self, engagement_id: str, phase: str) -> None:
-        self.event_bus.publish(Event(
-            type=OPERATOR_APPROVED,
-            engagement_id=engagement_id,
-            publisher="orchestrator",
-            payload={"phase": phase},
-        ))
+    def approve_gate(self, engagement_id: str, phase: str, actor: str = "operator") -> None:
+        _publish_decision(self, OPERATOR_APPROVED, engagement_id, phase, "approved", actor)
 
-    def decline_gate(self, engagement_id: str, phase: str) -> None:
+    def decline_gate(self, engagement_id: str, phase: str, actor: str = "operator") -> None:
         """Operator declined a gated phase. Only that phase's gated steps stay blocked;
         the run continues, including read-only investigation."""
-        self.event_bus.publish(Event(
-            type=OPERATOR_DECLINED,
-            engagement_id=engagement_id,
-            publisher="orchestrator",
-            payload={"phase": phase},
-        ))
+        _publish_decision(self, OPERATOR_DECLINED, engagement_id, phase, "declined", actor)
 
     def abort(self, engagement_id: str) -> None:
         self.event_bus.publish(Event(
@@ -403,3 +393,19 @@ class RedOpsOrchestrator:
         self.budget.close()
         self.memory_manager.close()
         EventBus.reset()
+
+
+def _publish_decision(orch, event_type: str, engagement_id: str, phase: str, decision: str, actor: str) -> None:
+    """Publish an operator gate decision and write it to the audit ledger, tied to
+    the engagement, phase and the tasks that were waiting on the gate."""
+    waiting = orch.gatekeeper.waiting_on(engagement_id, phase)
+    payload = {"phase": phase, "decision": decision, "actor": actor,
+               "task_ids": list(waiting), "capabilities": sorted(set(waiting.values()))}
+    audit = getattr(orch, "_audit", None)
+    if audit is not None:
+        try:
+            audit.emit(event_type, engagement_id=engagement_id, **payload)
+        except Exception:  # audit outage must not lose the decision; ledger buffers and reports health
+            pass
+    orch.event_bus.publish(Event(type=event_type, engagement_id=engagement_id,
+                                 publisher="orchestrator", payload=payload))

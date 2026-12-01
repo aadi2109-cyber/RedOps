@@ -1,6 +1,6 @@
 # 10 — Expose execution plan, approval, budget, and degraded states to operators
 
-Status: open
+Status: claimed
 Agent: Integration Lead
 Priority: P2
 Type: task
@@ -31,3 +31,10 @@ Tickets 03, 04, 05, and 08.
 
 
 ## Comments
+
+## Progress notes
+- Delivered: `redops/preflight.py` (pure plan + digest-bound confirmation), `redops/operator_view.py` (status classification, `EngagementState`, `verdict`), `redops plan` command, `start` confirmation (`--yes` / interactive / refuse without tty), TUI `PreflightModal`, Tasks and Status tabs, cancel binding.
+- Approval decisions (`ApprovalRecord`) carry engagement, phase, actor, waiting task ids and capabilities, and are written to the audit ledger; the engine ledgers `gate_decision` per task.
+- Uniform TASK_* event payloads. Fixed TUI engagement screen calling a nonexistent `refresh_now`.
+- Docs: `docs/operator-view.md`. Tests: `tests/test_operator_view.py`.
+- Gap: `Ledger` has no `on_event`, so the orchestrator's generic audit subscription never fired; only operator decisions are now written explicitly.

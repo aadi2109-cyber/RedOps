@@ -88,3 +88,53 @@ class GateQueue:
         else:
             orch.decline_gate(engagement_id, phase)
         return True
+
+
+def task_rows(state) -> list[tuple]:
+    """(capability, status label, kind, findings, failed/attempted, detail) for each task."""
+    rows = []
+    for t in state.tasks():
+        ops = f"{t.failed}/{t.attempted}" if t.attempted else ""
+        rows.append((t.capability or t.task_id[:8], t.label, t.kind, str(t.findings), ops, t.reason[:80]))
+    return rows
+
+
+def status_lines(state) -> list[str]:
+    """Budget, audit, approvals and cancellation lines for the Status tab."""
+    s = state.snapshot()
+    b = s["budget"]
+    lines = [f"LLM spend: ${b['spent_usd']:.4f} over {b['calls']} call(s)"
+             + (f" of ${b['halt_at_usd']:.2f}" if "halt_at_usd" in b else "")]
+    if b["halted"]:
+        lines.append(f"BUDGET HALTED: {b['halt_reason']}")
+    elif b["warned"]:
+        lines.append("budget warning threshold reached")
+    lines.append("audit: " + ("DEGRADED - " + s["audit"]["detail"] if s["audit"]["state"] == "degraded" else "ok"))
+    for g in s["pending_gates"]:
+        lines.append(f"AWAITING APPROVAL: {g['phase']} ({g['capability']})")
+    for a in s["approvals"]:
+        lines.append(f"{a['decision']} {a['phase']} by {a['actor']} for {len(a['task_ids'])} task(s)")
+    if s["cancel_requested"]:
+        lines.append(f"cancel requested: {s['cancel_requested']}")
+    return lines
+
+
+def plan_for(values: dict, settings):
+    """PreflightPlan for the new-engagement form values (no traffic is sent)."""
+    import yaml
+
+    from redops.core.scope_gate import ScopeDefinition
+    from redops.preflight import build_preflight
+    from redops.runbooks.library import get_runbook
+
+    raw = yaml.safe_load(Path(values["scope"]).read_text(encoding="utf-8")) or {}
+    scope = ScopeDefinition(
+        cidr_ranges=list(raw.get("cidr_ranges") or raw.get("cidr") or raw.get("ip_ranges") or []),
+        domains=list(raw.get("domains") or raw.get("domain_allowlist") or raw.get("domain") or []),
+        allowed_ports=[int(p) for p in (raw.get("allowed_ports") or raw.get("ports") or [])],
+        denied_domains=list(raw.get("denied_domains") or raw.get("deny_domains") or []),
+        denied_cidr_ranges=list(raw.get("denied_cidr_ranges") or raw.get("deny_cidr") or []),
+    )
+    return build_preflight(target=values["target"], scope_definition=scope,
+                           runbook=get_runbook(values["runbook"]), settings=settings,
+                           enforce_ports=settings.scope_enforce_ports)

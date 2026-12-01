@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 import asyncio
 import json
 from dataclasses import asdict
@@ -58,8 +59,21 @@ def load_scope(path: Path) -> ScopeDefinition:
 
 
 def _cli_event_handler(event: Event) -> None:
-    from redops.core.events import FINDING_CREATED, OBJECTIVE_STARTED, OBJECTIVE_COMPLETED, OBJECTIVE_FAILED, GOAL_ACHIEVED
+    from redops.core.events import TASK_COMPLETED, TASK_FAILED, FINDING_CREATED, OBJECTIVE_STARTED, OBJECTIVE_COMPLETED, OBJECTIVE_FAILED, GOAL_ACHIEVED
     if event.publisher == "cli":
+        return
+    if event.type in (TASK_COMPLETED, TASK_FAILED):
+        from redops.operator_view import classify
+        p = event.payload
+        label, kind = classify(str(p.get("status", "")))
+        extra = ""
+        if kind == "partial" and p.get("attempted"):
+            extra = f" ({p.get('failed')}/{p.get('attempted')} operations failed)"
+        elif p.get("reason") and kind != "ok":
+            extra = f" - {str(p['reason'])[:100]}"
+        log_line("TASK" if kind in ("ok", "partial") else "WARN",
+                 f"{p.get('capability', '?')}: {label}{extra}"
+                 + (f" | findings={p.get('finding_count')}" if kind == "ok" else ""))
         return
     if event.type == FINDING_CREATED:
         f = event.payload.get("finding", event.payload)
@@ -109,6 +123,38 @@ def _gate_handler(event: Event, orchestrator: RedOpsOrchestrator) -> None:
         _decline(orchestrator, event.engagement_id, phase)
 
 
+def _stdin_is_tty() -> bool:
+    return sys.stdin.isatty()
+
+
+def _build_plan(target: str, scope: Path, runbook: str):
+    from redops.preflight import build_preflight
+    from redops.runbooks.library import get_runbook
+
+    settings = get_settings()
+    try:
+        rb = get_runbook(runbook)
+    except KeyError as exc:
+        log_line("ERROR", str(exc))
+        raise typer.Exit(code=1) from exc
+    return build_preflight(target=target, scope_definition=load_scope(scope), runbook=rb,
+                           settings=settings, enforce_ports=settings.scope_enforce_ports)
+
+
+@app.command()
+def plan(
+    target: str = typer.Option(..., "--target", help="Target (domain, IP, CIDR, URL, or ASN)"),
+    scope: Path = typer.Option(..., "--scope", exists=True, file_okay=True, dir_okay=False),
+    runbook: str = typer.Option("full-pentest", "--runbook", help="Runbook ID"),
+    as_json: bool = typer.Option(False, "--json", help="Print the plan as JSON"),
+) -> None:
+    """Show what an engagement would do, without sending anything. Exit 1 if the target is out of scope."""
+    p = _build_plan(target, scope, runbook)
+    typer.echo(json.dumps(p.to_dict(), indent=2) if as_json else p.render())
+    if not p.target_in_scope:
+        raise typer.Exit(code=1)
+
+
 @app.command()
 def start(
     target: str = typer.Option(..., "--target", help="Target (domain, IP, CIDR, URL, or ASN)"),
@@ -116,10 +162,33 @@ def start(
     runbook: str = typer.Option("full-pentest", "--runbook", help="Runbook ID"),
     goal: str = typer.Option("", "--goal", help="Goal description for the engagement"),
     engagement_id: str | None = typer.Option(None, "--engagement-id"),
+    yes: bool = typer.Option(False, "--yes", help="Confirm active probes without prompting (for automation)"),
 ) -> None:
+    import sys
+
+    from redops.operator_view import EngagementState, verdict
+    from redops.preflight import Confirmation, ConfirmationRequired
     from redops.runtime import run_engagement
     try:
         scope_definition = load_scope(scope)
+        preview = _build_plan(target, scope, runbook)
+        typer.echo(preview.render())
+        if not preview.target_in_scope:
+            raise ScopeViolation(preview.target_rejection)
+        confirmation = None
+        if preview.requires_confirmation:
+            if yes:
+                confirmation = Confirmation(preview.digest, "operator(--yes)")
+            elif _stdin_is_tty():
+                if not typer.confirm("Start this engagement and send the active probes above?", default=False):
+                    log_line("INFO", "Not confirmed; nothing was run")
+                    raise typer.Exit(code=1)
+                confirmation = Confirmation(preview.digest, "operator(cli)")
+            else:
+                log_line("ERROR", "Active probes need explicit confirmation and no terminal is attached; "
+                                  "review `redops plan` and re-run with --yes")
+                raise typer.Exit(code=1)
+        state = EngagementState()
         summary = run_engagement(
             target=target,
             scope_definition=scope_definition,
@@ -129,8 +198,14 @@ def start(
             engagement_id=engagement_id,
             gate_handler=_gate_handler,
             event_printer=_cli_event_handler,
+            confirmation=confirmation,
+            state=state,
         )
-        log_line("DONE", f"status={summary['status']} | findings={summary['total_findings']} | duration={summary['duration_seconds']:.1f}s")
+        outcome, reasons = verdict(summary, state)
+        log_line("DONE", f"status={summary['status']} ({outcome}) | findings={summary['total_findings']} "
+                         f"| duration={summary['duration_seconds']:.1f}s")
+        if reasons:
+            log_line("WARN", "NOT FULLY COMPLETE: " + "; ".join(reasons))
         for run in summary.get("incomplete_runs", []):
             log_line("WARN", f"Incomplete coverage: {run['capability']} via {run['tool']} "
                              f"= {run['outcome']} ({run['failed']}/{run['attempted']} operations failed)")
@@ -162,6 +237,11 @@ def start(
     except ScopeViolation as exc:
         log_line("ERROR", f"SCOPE VIOLATION: {exc}")
         raise typer.Exit(code=1) from exc
+    except ConfirmationRequired as exc:
+        log_line("ERROR", str(exc))
+        raise typer.Exit(code=1) from exc
+    except typer.Exit:
+        raise
     except Exception as exc:
         log_line("ERROR", str(exc))
         raise typer.Exit(code=1) from exc
