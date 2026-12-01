@@ -1,6 +1,6 @@
 # 06 — Connect evidence and replay records to real execution lifecycle
 
-Status: open
+Status: claimed
 Agent: Data & Audit Agent
 Priority: P1
 Type: task
@@ -33,3 +33,9 @@ Coordinate operation/result schema with Tickets 04 and 09.
 
 
 ## Comments
+
+### Progress (claude)
+- Engine stamps each finding (operation_id, source_capability, evidence_id, evidence_hash), redacts it, stores evidence and a replay record per operation; `timeline()` / `provenance_summary()`; failures counted, ledgered, published, shown in `audit_health()`; privileged ops refuse to start while provenance persistence is failing.
+- EvidenceStore: engagement/capability/sha256 columns (added in place), redaction on write, `verify`, `verify_engagement`. FactStore now persists the finding itself (not the event wrapper) from FINDING_CREATED.
+- Tests `tests/test_evidence_provenance.py`; docs `docs/evidence-provenance.md`.
+- Not done: replay records only executed operations (blocked tasks are in the ledger); tool_command is `<tool> <target>` (adapters do not expose real argv); ledger `verify-ledger` does not yet cross-check evidence ids; schema migration framework is ticket 07.

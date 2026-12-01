@@ -142,6 +142,11 @@ class FactStore:
         self._operational: list[Observation] = []
         self._phase_summaries: dict[str, str] = {}
 
+    @property
+    def connection(self) -> sqlite3.Connection:
+        """The shared connection: evidence and replay tables live in the same database."""
+        return self._conn
+
     # ── Kernel-native API ──────────────────────────────────────────────────
 
     def add_fact(
@@ -206,7 +211,15 @@ class FactStore:
             PHASE_COMPLETED, PORT_MAP_UPDATED,
         )
         if event.type == FINDING_CREATED:
-            self.write_finding(event.payload)
+            # The engine publishes {"finding_id", "finding": {...}}; persist the finding
+            # itself (with its provenance stamp), not the wrapper.
+            inner = event.payload.get("finding")
+            if isinstance(inner, dict):
+                inner = {**inner}
+                inner.setdefault("finding_id", event.payload.get("finding_id"))
+                self.write_finding(inner)
+            else:
+                self.write_finding(event.payload)
         elif event.type in (HOST_DISCOVERED, PORT_MAP_UPDATED):
             self.write_observation(Observation(
                 source=event.publisher,

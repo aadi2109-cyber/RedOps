@@ -127,6 +127,7 @@ def run_engagement(
     }
 
     summary["budget"] = orchestrator.budget.status(engagement_id)
+    summary["provenance"] = orchestrator.execution_engine.provenance_summary(engagement_id)
 
     if write_report:
         try:

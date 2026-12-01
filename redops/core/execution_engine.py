@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from datetime import datetime, timezone
 from dataclasses import dataclass, field
 from uuid import uuid4
 import logging
@@ -37,7 +38,7 @@ from redops.core.task_contract import TaskContractError, validate_task
 from redops.core.scope_aware_http import ScopedHttpClient
 from redops.core.scope_gate import ScopeViolation
 from redops.kernel.ledger import AuditUnavailable
-from redops.kernel.redaction import redact
+from redops.kernel.redaction import redact, redact_string
 from redops.core.supervision import (
     AdapterCancelled, AdapterTimeout, CancelToken, TaskState,
 )
@@ -117,7 +118,7 @@ class ExecutionEngine:
         self, scope_gate, plugin_registry, event_bus, runbook=None,
         memory_manager=None, gatekeeper=None, policy=None, ledger=None,
         stop_grace: float = 10.0, retry_delay: float = 5.0,
-        audit_fail_closed_phases=None,
+        audit_fail_closed_phases=None, evidence_store=None, replay_log=None,
     ) -> None:
         self._scope_gate = scope_gate
         self._registry   = plugin_registry
@@ -134,6 +135,16 @@ class ExecutionEngine:
         self._orphans: set[str] = set()
         self._closed = False
         self._coverage: dict[str, list[dict]] = {}
+        # Provenance persistence (evidence + replay). A failure here is never
+        # silent: it is counted, logged, written to the ledger, published as
+        # AUDIT_DEGRADED and shown in audit_health(). Because the operation has
+        # already run it cannot be undone, so the policy is: degraded for normal
+        # work, and privileged (audit-required) work refuses to start while the
+        # provenance store is known to be failing.
+        self._evidence = evidence_store
+        self._replay = replay_log
+        self._provenance_failures = 0
+        self._provenance_last_error = ""
         # Audit policy. With a ledger configured, a task in one of these phases
         # (plus any phase the runbook gates) does not start unless its
         # `operation_started` record was durably written first: privileged work
@@ -374,9 +385,18 @@ class ExecutionEngine:
     def audit_health(self) -> dict:
         """Audit state for operators: ok | degraded | disabled, plus counters."""
         if self._ledger is None:
-            return {"state": "disabled", "failed_writes": 0, "buffered": 0, "dropped": 0,
-                    "last_error": "", "degraded_since": "", "last_seq": 0, "warnings": []}
-        return self._ledger.health().to_dict()
+            health = {"state": "disabled", "failed_writes": 0, "buffered": 0, "dropped": 0,
+                      "last_error": "", "degraded_since": "", "last_seq": 0, "warnings": []}
+        else:
+            health = self._ledger.health().to_dict()
+        health["provenance_failures"] = self._provenance_failures
+        if self._provenance_failures:
+            health["state"] = "degraded"
+            health["last_error"] = health.get("last_error") or self._provenance_last_error
+            health["warnings"] = list(health.get("warnings") or []) + [
+                f"{self._provenance_failures} evidence/replay write(s) failed: "
+                f"{self._provenance_last_error}"]
+        return health
 
     def audit_degraded(self) -> bool:
         return self.audit_health()["state"] == "degraded"
@@ -386,6 +406,122 @@ class ExecutionEngine:
             type=AUDIT_DEGRADED if health.state == "degraded" else AUDIT_RECOVERED,
             engagement_id="", publisher="audit_ledger", payload=health.to_dict(),
         ))
+
+    # ── evidence & replay provenance ─────────────────────────────────────────
+
+    _RAW_CAP = 64 * 1024      # raw tool output kept per operation (stored once)
+    _SNIPPET_CAP = 8 * 1024   # structured evidence kept per finding
+
+    def _provenance_failed(self, what: str, op_id: str, engagement_id: str, exc: Exception) -> None:
+        self._provenance_failures += 1
+        self._provenance_last_error = f"{what}: {type(exc).__name__}: {exc}"
+        logger.error("Provenance write failed (%s) for operation %s: %s", what, op_id, exc)
+        self._ledger_emit("provenance_persist_failed", op_id, engagement_id=engagement_id,
+                          what=what, error=f"{type(exc).__name__}: {exc}")
+        self._publish(Event(
+            type=AUDIT_DEGRADED, engagement_id=engagement_id, publisher="execution_engine",
+            payload={"component": "evidence", "what": what,
+                     "provenance_failures": self._provenance_failures,
+                     "last_error": self._provenance_last_error},
+        ))
+
+    def _attach_provenance(self, task, adapter, op_id: str, engagement_id: str, exec_target: str,
+                           findings: list, raw_out: str) -> list[str]:
+        """Redact each finding, store its evidence and stamp it with the operation id,
+        capability, evidence id and integrity hash. Returns the evidence ids written.
+
+        Runs before FINDING_CREATED is published so every store that persists the
+        finding (facts, reports, lifecycle) sees the redacted, stamped version.
+        """
+        evidence_ids: list[str] = []
+        capability = task.capability
+        tool = getattr(adapter, "name", "")
+        raw_ref = ""
+        if self._evidence is not None:
+            try:
+                from redops.kernel.evidence import OPERATION_FACT_PREFIX, Evidence
+                text = raw_out if isinstance(raw_out, str) else str(raw_out or "")
+                cut = len(text) > self._RAW_CAP
+                op_ev = Evidence(
+                    fact_id=f"{OPERATION_FACT_PREFIX}{op_id}", tool_name=tool, operation_id=op_id,
+                    engagement_id=engagement_id, capability=capability,
+                    tool_command=f"{tool} {exec_target}",
+                    response_raw=text[:self._RAW_CAP],
+                    extra={"kind": "operation_output", "truncated": cut, "bytes": len(text),
+                           "options": self._redact(task.options)},
+                )
+                raw_ref = self._evidence.attach(op_ev)
+                evidence_ids.append(raw_ref)
+            except Exception as exc:
+                self._provenance_failed("operation_output", op_id, engagement_id, exc)
+        for f in findings:
+            is_dict = isinstance(f, dict)
+            get = (lambda k, d=None: f.get(k, d)) if is_dict else (lambda k, d=None: getattr(f, k, d))
+
+            def put(k, v, f=f, is_dict=is_dict):
+                if is_dict:
+                    f[k] = v
+                else:
+                    setattr(f, k, v)
+            ev = get("evidence")
+            if isinstance(ev, dict):
+                put("evidence", redact(ev))
+            txt = get("evidence_text")
+            if isinstance(txt, str) and txt:
+                put("evidence_text", redact_string(txt))
+            put("operation_id", op_id)
+            put("source_capability", capability)
+            fid = str(get("finding_id") or get("id") or "")
+            if self._evidence is None or not fid:
+                continue
+            try:
+                import json as _json
+                from redops.kernel.evidence import Evidence
+                stored = Evidence(
+                    fact_id=fid, tool_name=tool, operation_id=op_id,
+                    engagement_id=engagement_id, capability=capability,
+                    tool_command=f"{tool} {exec_target}",
+                    response_snippet=_json.dumps(get("evidence") or {}, default=str)[:self._SNIPPET_CAP],
+                    extra={"kind": "finding_evidence", "raw_ref": raw_ref},
+                )
+                eid = self._evidence.attach(stored)
+                evidence_ids.append(eid)
+                put("evidence_id", eid)
+                put("evidence_hash", stored.sha256)
+            except Exception as exc:
+                self._provenance_failed("finding_evidence", op_id, engagement_id, exc)
+        return evidence_ids
+
+    def _record_replay(self, task, adapter, op_id: str, engagement_id: str, exec_target: str,
+                       result, fact_ids: list, started_ts: str) -> None:
+        if self._replay is None:
+            return
+        try:
+            from redops.kernel.replay import OperationRecord
+            self._replay.record(OperationRecord(
+                engagement_id=engagement_id, capability_id=task.capability,
+                tool=getattr(adapter, "name", ""), target=exec_target,
+                options=self._redact(task.options), status=result.status,
+                operation_id=op_id, fact_ids=[str(i) for i in fact_ids],
+                duration_ms=result.duration_ms, timestamp=started_ts,
+            ))
+        except Exception as exc:
+            self._provenance_failed("replay", op_id, engagement_id, exc)
+
+    def timeline(self, engagement_id: str) -> list[dict]:
+        """Ordered operation timeline: each operation with its findings and evidence
+        (and whether each evidence record still matches its integrity hash)."""
+        if self._replay is None:
+            return []
+        from redops.kernel.provenance import build_timeline
+        return build_timeline(self._replay, self._evidence, engagement_id)
+
+    def provenance_summary(self, engagement_id: str) -> dict:
+        ops = self._replay.get_sequence(engagement_id) if self._replay is not None else []
+        evidence = self._evidence.for_engagement(engagement_id) if self._evidence is not None else []
+        bad = self._evidence.verify_engagement(engagement_id) if self._evidence is not None else []
+        return {"operations": len(ops), "evidence_records": len(evidence),
+                "integrity_failures": bad, "persist_failures": self._provenance_failures}
 
     def _audit_required(self, task) -> bool:
         """True if this task must not run unless its start was durably audited."""
@@ -489,6 +625,8 @@ class ExecutionEngine:
         op_id = self._ledger.new_operation_id() if self._ledger is not None else uuid4().hex
         exec_target = self._exec_target(task.target)
         fact_ids: list = []
+        evidence_ids: list = []
+        started_ts = datetime.now(timezone.utc).isoformat()
         required = self._audit_required(task)
         started = self._ledger_emit(
             "operation_started", op_id, engagement_id=engagement_id, task_id=task.id,
@@ -499,6 +637,16 @@ class ExecutionEngine:
         if required and not started:
             reason = (f"{task.capability} is a privileged operation and the audit ledger is "
                       "unavailable; refusing to run it unaudited")
+            self._publish(Event(
+                type=POLICY_BLOCKED, engagement_id=engagement_id, publisher="execution_engine",
+                payload={"task_id": task.id, "capability": task.capability,
+                         "code": "audit_blocked", "reason": reason},
+            ))
+            return TaskResult(task_id=task.id, status="audit_blocked", error=reason)
+        if required and self._provenance_failures:
+            reason = (f"{task.capability} is a privileged operation and evidence/replay "
+                      f"persistence is failing ({self._provenance_last_error}); "
+                      "refusing to run it without provenance")
             self._publish(Event(
                 type=POLICY_BLOCKED, engagement_id=engagement_id, publisher="execution_engine",
                 payload={"task_id": task.id, "capability": task.capability,
@@ -565,6 +713,10 @@ class ExecutionEngine:
                         f"{cap.id} cannot produce finding type {f_type!r} "
                         f"(allowed: {cap.finding_types})"
                     )
+            # Redact, store evidence and stamp provenance before anything persists a finding.
+            evidence_ids = self._attach_provenance(
+                task, adapter, op_id, engagement_id, exec_target, findings, raw_out)
+            for f in findings:
                 # Publish with finding_id for lifecycle subscription
                 f_id = getattr(f, "finding_id", None) or (f.get("finding_id") if isinstance(f, dict) else None)
                 if f_id:
@@ -666,6 +818,8 @@ class ExecutionEngine:
             failed=result.result.failed if result.result else 0,
             skipped=result.result.skipped if result.result else 0,
         )
+        self._record_replay(task, adapter, op_id, engagement_id, exec_target, result,
+                            fact_ids, started_ts)
         if result.result is not None:
             self._coverage.setdefault(engagement_id, []).append({
                 "task_id": task.id, "capability": task.capability,
@@ -674,7 +828,7 @@ class ExecutionEngine:
             })
         self._ledger_emit(
             "evidence_linked", operation_id=op_id, engagement_id=engagement_id,
-            fact_ids=fact_ids, tool=getattr(adapter, "name", ""),
+            fact_ids=fact_ids, evidence_ids=evidence_ids, tool=getattr(adapter, "name", ""),
         )
         return result
 

@@ -6,6 +6,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from redops.kernel.redaction import redact
+
 
 @dataclass
 class ReportFinding:
@@ -20,6 +22,9 @@ class ReportFinding:
     cvss_score: float
     producing_tool: str
     evidence: dict[str, Any] = field(default_factory=dict)
+    operation_id: str = ""
+    evidence_id: str = ""
+    evidence_hash: str = ""
 
 
 @dataclass
@@ -76,7 +81,10 @@ class ReportBuilder:
                 state=getattr(f, "state", "observed"),
                 cvss_score=float(getattr(f, "cvss_score", 0.0)),
                 producing_tool=getattr(f, "producing_tool", ""),
-                evidence=dict(getattr(f, "evidence", {}) or {}),
+                evidence=redact(dict(getattr(f, "evidence", {}) or {})),
+                operation_id=getattr(f, "operation_id", "") or "",
+                evidence_id=getattr(f, "evidence_id", "") or "",
+                evidence_hash=getattr(f, "evidence_hash", "") or "",
             ))
 
         by_sev: dict[str, int] = {}
@@ -154,6 +162,9 @@ class JsonReporter:
                     "producing_tool": f.producing_tool,
                     "description": f.description,
                     "evidence": f.evidence,
+                    "operation_id": f.operation_id,
+                    "evidence_id": f.evidence_id,
+                    "evidence_hash": f.evidence_hash,
                 }
                 for f in report.findings
             ],
