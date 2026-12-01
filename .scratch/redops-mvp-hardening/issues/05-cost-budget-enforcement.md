@@ -1,6 +1,6 @@
 # 05 — Wire engagement cost limits into the active LLM call path
 
-Status: open
+Status: claimed
 Agent: LLM & Budget Agent
 Priority: P1
 Type: task
@@ -34,3 +34,8 @@ Coordinate persistence with Ticket 07 and UI events with Ticket 10.
 
 
 ## Comments
+
+### Progress (claude)
+- `redops/core/budget.py` (`BudgetService`, `BudgetedProvider`); router wraps every provider; orchestrator/runtime wire it; events `BudgetWarning`/`BudgetHalted` audited; `summary["budget"]` + CLI line.
+- Tests `tests/test_budget.py`; docs `docs/llm-budget.md`.
+- Not done: TUI budget view (ticket 10); phase/task_type attribution on records; reservation for concurrent in-flight calls (the pre-check uses recorded spend only).

@@ -79,7 +79,9 @@ class RedOpsOrchestrator:
         for tool_id, pres in presence.items():
             self.plugin_registry.set_installed(tool_id, pres.installed)
 
-        self.llm_router = LLMRouter(settings, self.event_bus)
+        from redops.core.budget import BudgetService
+        self.budget = BudgetService.from_settings(settings, self.event_bus)
+        self.llm_router = LLMRouter(settings, self.event_bus, budget=self.budget)
         self.scope_gate = scope_gate or ScopeGate.__new__(ScopeGate)
 
         # Runbook
@@ -393,4 +395,5 @@ class RedOpsOrchestrator:
         ))
 
     def shutdown(self) -> None:
+        self.budget.close()
         EventBus.reset()

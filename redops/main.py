@@ -141,6 +141,13 @@ def start(
         if audit.get("verification") and not audit["verification"]["ok"]:
             log_line("WARN", f"AUDIT LEDGER FAILED VERIFICATION: "
                              f"{len(audit['verification']['errors'])} problem(s); run `verify-ledger`")
+        b = summary.get("budget") or {}
+        if b.get("halted"):
+            log_line("WARN", f"LLM BUDGET HALTED: ${b['spent_usd']:.4f} of ${b['halt_at_usd']:.2f} spent "
+                             f"({b['refused_calls']} calls refused); {b['halt_reason']}")
+        elif b.get("warned"):
+            log_line("WARN", f"LLM budget warning: ${b['spent_usd']:.4f} spent, "
+                             f"${b['remaining_usd']:.4f} left before the ${b['halt_at_usd']:.2f} hard limit")
         if summary.get("report"):
             log_line("INFO", f"Report: {summary['report']}")
         elif summary.get("report_error"):

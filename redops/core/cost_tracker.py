@@ -140,3 +140,9 @@ class CostTracker:
             m: self._query_summary("engagement_id=? AND model=?", (engagement_id, m))
             for m in models
         }
+
+    def close(self) -> None:
+        try:
+            self._conn.close()
+        except sqlite3.Error:
+            pass
