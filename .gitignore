@@ -20,3 +20,8 @@ test_reports/
 *:Zone.Identifier
 *.sqlite3.pre-restore-*
 *.sqlite3.restoring
+
+# Build output
+dist/
+build/
+*.egg-info/

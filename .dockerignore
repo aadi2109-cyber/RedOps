@@ -19,3 +19,8 @@ report_*.json
 .scratch/
 agent_context_files/
 test_reports/
+
+# Build output
+dist/
+build/
+*.egg-info/

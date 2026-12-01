@@ -1,0 +1,69 @@
+# RedOps
+
+RedOps orchestrates **authorized** penetration-testing engagements: a kill-chain pipeline (recon, scanning, vulnerability analysis, exploitation) against a scope-gated target, with operator approval at destructive steps. A deterministic policy engine decides what runs; an LLM may only propose (see `docs/adr/0001-single-policy-enforcement-point.md`).
+
+Only use it against systems you are explicitly authorized to test.
+
+## Requirements
+
+- Python **3.12 or 3.13** (CI runs both).
+- For real scans, the external tools you intend to use on `PATH` (`nmap`, `sqlmap`, `ffuf`). Adapters report a capability as unavailable when its tool is missing; tests do not need them.
+- Optional: a local Ollama server or a cloud LLM key (see Configuration).
+
+## Install
+
+```bash
+python -m venv .venv
+. .venv/bin/activate
+pip install -c constraints.txt -e ".[dev]"   # constraints.txt pins the versions CI verifies
+redops --help
+```
+
+Without `-c constraints.txt` you get the newest dependencies that satisfy `pyproject.toml`, which may not be tested.
+
+## Configuration
+
+Copy `.env.example` to `.env` (git-ignored) and fill in only what you use. Settings use the `REDOPS_` prefix and are defined in `redops/config/settings.py`; optional `config.yaml` overrides nested settings (budget, planner, memory paths). Never commit `.env`, databases, ledgers, or scan/scope exports.
+
+Scope is a YAML file (see `localhost_scope.yaml`): `domains`, `cidr_ranges`, `allowed_ports`.
+
+## Use
+
+```bash
+redops plan  --target app.example --scope scope.yaml     # preview, sends nothing
+redops start --target app.example --scope scope.yaml     # shows the plan, asks to confirm active probes
+redops db-status                                         # stores, schema versions, integrity
+```
+
+`start` refuses to run active probes without confirmation (`--yes` or an interactive prompt). A run with partial, failed, cancelled or degraded parts is reported as `INCOMPLETE`, never as complete. More: `docs/operator-view.md`, `docs/persistence.md`, `docs/llm-budget.md`, `docs/audit-ledger.md`.
+
+## Test and check
+
+```bash
+python -m pytest tests -q        # offline; no external tools or network needed
+ruff check redops tests scripts  # correctness lint
+mypy                             # type check (see pyproject for the known-debt list)
+python -m build                  # sdist + wheel
+docker build -f Dockerfile.test -t redops-test . && docker run --rm redops-test
+```
+
+CI (`.github/workflows/ci.yml`) runs all of the above on pull requests and on `main`.
+
+## Releases
+
+Release archives are built from an allowlist, never by zipping a working directory:
+
+```bash
+python scripts/release_archive.py build --out dist/redops-src.zip
+python scripts/release_archive.py inspect dist/redops-src.zip   # fails on databases, ledgers, scan/scope exports, secrets
+```
+
+Record changes in `CHANGELOG.md` and bump `version` in `pyproject.toml`. To refresh pinned versions run `scripts/update_constraints.sh`.
+
+## Known limitations
+
+- Type checking covers most modules; the rest are listed in `pyproject.toml` as known debt.
+- Lint is a correctness-only gate for now (unused-import cleanup is pending).
+- There is no cross-store transaction between the engagement and kernel SQLite stores.
+- Replay records only executed operations.
+- `constraints.txt` is generated on Python 3.13; Python 3.12 is exercised in CI but not pinned separately.
