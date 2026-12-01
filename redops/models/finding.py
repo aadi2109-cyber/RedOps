@@ -95,6 +95,11 @@ class Finding:
     tool_command: str = ""
     tool_options: dict = field(default_factory=dict)
     raw_output_hash: str = ""
+    # Execution provenance, stamped by ExecutionEngine (see docs/evidence-provenance.md)
+    operation_id: str = ""        # the operation (ledger/replay id) that produced this finding
+    source_capability: str = ""
+    evidence_id: str = ""         # EvidenceStore record for this finding
+    evidence_hash: str = ""       # its SHA-256 integrity hash
 
 
 _PROVENANCE_COLUMNS = [

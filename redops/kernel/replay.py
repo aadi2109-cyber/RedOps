@@ -13,6 +13,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
+from redops.kernel.redaction import redact
+
 
 def _utc() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -74,7 +76,7 @@ class ReplayLog:
                 op.capability_id,
                 op.tool,
                 op.target,
-                json.dumps(op.options, default=str),
+                json.dumps(redact(op.options), default=str),
                 op.status,
                 json.dumps(op.fact_ids),
                 op.duration_ms,
@@ -89,7 +91,7 @@ class ReplayLog:
         rows = self._conn.execute(
             "SELECT operation_id, engagement_id, capability_id, tool, target, options_json, "
             "status, fact_ids_json, duration_ms, timestamp "
-            "FROM k_replay WHERE engagement_id=? ORDER BY timestamp",
+            "FROM k_replay WHERE engagement_id=? ORDER BY timestamp, rowid",
             (engagement_id,),
         ).fetchall()
         return [

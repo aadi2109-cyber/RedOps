@@ -141,6 +141,12 @@ def start(
         if audit.get("verification") and not audit["verification"]["ok"]:
             log_line("WARN", f"AUDIT LEDGER FAILED VERIFICATION: "
                              f"{len(audit['verification']['errors'])} problem(s); run `verify-ledger`")
+        prov = summary.get("provenance") or {}
+        if prov.get("integrity_failures"):
+            log_line("WARN", f"EVIDENCE INTEGRITY FAILED for {len(prov['integrity_failures'])} record(s)")
+        if prov.get("persist_failures"):
+            log_line("WARN", f"{prov['persist_failures']} evidence/replay write(s) failed; "
+                             "provenance for this run is incomplete")
         b = summary.get("budget") or {}
         if b.get("halted"):
             log_line("WARN", f"LLM BUDGET HALTED: ${b['spent_usd']:.4f} of ${b['halt_at_usd']:.2f} spent "

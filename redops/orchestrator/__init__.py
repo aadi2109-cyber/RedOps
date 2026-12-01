@@ -88,10 +88,16 @@ class RedOpsOrchestrator:
         self._runbook = get_runbook(runbook_id)
 
         self.gatekeeper = GateKeeper(self.event_bus)
+        # Evidence + replay share the fact store's database and connection.
+        from redops.kernel.evidence import EvidenceStore
+        from redops.kernel.replay import ReplayLog
+        self.evidence_store = EvidenceStore(self.memory_manager.connection)
+        self.replay_log = ReplayLog(self.memory_manager.connection)
         self.execution_engine = ExecutionEngine(
             self.scope_gate, self.plugin_registry, self.event_bus, self._runbook,
             memory_manager=self.memory_manager, gatekeeper=self.gatekeeper,
             ledger=audit_logger,
+            evidence_store=self.evidence_store, replay_log=self.replay_log,
         )
 
         # Decision Engine (Laya + Cloud): Laya runs against the local Ollama
