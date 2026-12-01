@@ -1,4 +1,4 @@
-"""TUI state, kept free of Textual so it can be unit-tested directly.
+"""TUI state, kept free of any UI library so it can be unit-tested directly.
 
 - finding_rows: findings ordered by priority (core.priority).
 - investigation_rows: investigation results read from the operator log.
@@ -74,8 +74,15 @@ class GateQueue:
         with self._lock:
             return [g for g in self._pending if engagement_id in (None, g.engagement_id)]
 
-    def decide(self, engagement_id: str, phase: str, approve: bool) -> bool:
-        """Operator answer. Returns False when there is nothing pending for that gate."""
+    def discard(self, engagement_id: str) -> None:
+        """Forget unanswered gates of a run that has ended."""
+        with self._lock:
+            self._pending = [g for g in self._pending if g.engagement_id != engagement_id]
+            self._orchestrators.pop(engagement_id, None)
+
+    def decide(self, engagement_id: str, phase: str, approve: bool, actor: str | None = None) -> bool:
+        """Operator answer. Returns False when there is nothing pending for that gate.
+        ``actor`` is recorded on the approval record when given."""
         with self._lock:
             match = next((g for g in self._pending if g.engagement_id == engagement_id and g.phase == phase), None)
             orch = self._orchestrators.get(engagement_id)
@@ -83,10 +90,11 @@ class GateQueue:
                 return False
             self._pending.remove(match)
             self._decided.add((engagement_id, phase))
+        kw = {"actor": actor} if actor else {}
         if approve:
-            orch.approve_gate(engagement_id, phase)
+            orch.approve_gate(engagement_id, phase, **kw)
         else:
-            orch.decline_gate(engagement_id, phase)
+            orch.decline_gate(engagement_id, phase, **kw)
         return True
 
 
@@ -118,23 +126,3 @@ def status_lines(state) -> list[str]:
         lines.append(f"cancel requested: {s['cancel_requested']}")
     return lines
 
-
-def plan_for(values: dict, settings):
-    """PreflightPlan for the new-engagement form values (no traffic is sent)."""
-    import yaml
-
-    from redops.core.scope_gate import ScopeDefinition
-    from redops.preflight import build_preflight
-    from redops.runbooks.library import get_runbook
-
-    raw = yaml.safe_load(Path(values["scope"]).read_text(encoding="utf-8")) or {}
-    scope = ScopeDefinition(
-        cidr_ranges=list(raw.get("cidr_ranges") or raw.get("cidr") or raw.get("ip_ranges") or []),
-        domains=list(raw.get("domains") or raw.get("domain_allowlist") or raw.get("domain") or []),
-        allowed_ports=[int(p) for p in (raw.get("allowed_ports") or raw.get("ports") or [])],
-        denied_domains=list(raw.get("denied_domains") or raw.get("deny_domains") or []),
-        denied_cidr_ranges=list(raw.get("denied_cidr_ranges") or raw.get("deny_cidr") or []),
-    )
-    return build_preflight(target=values["target"], scope_definition=scope,
-                           runbook=get_runbook(values["runbook"]), settings=settings,
-                           enforce_ports=settings.scope_enforce_ports)

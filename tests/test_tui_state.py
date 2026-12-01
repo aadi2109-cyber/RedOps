@@ -70,6 +70,22 @@ class TestGateQueue(unittest.TestCase):
         q.raise_gate("eng-1", "exploitation", "x", orch)
         self.assertEqual(q.pending("eng-1"), [])
 
+    def test_discard_forgets_unanswered_gates_of_an_ended_run(self):
+        q = GateQueue()
+        q.raise_gate("eng-1", "exploitation", "x", MagicMock())
+        q.raise_gate("eng-2", "exploitation", "x", MagicMock())
+        q.discard("eng-1")
+        self.assertEqual(q.pending("eng-1"), [])
+        self.assertEqual(len(q.pending("eng-2")), 1)
+        self.assertFalse(q.decide("eng-1", "exploitation", approve=True))
+
+    def test_decide_passes_the_actor_to_the_orchestrator(self):
+        q = GateQueue()
+        orch = MagicMock()
+        q.raise_gate("eng-1", "exploitation", "x", orch)
+        q.decide("eng-1", "exploitation", approve=True, actor="operator(tui)")
+        orch.approve_gate.assert_called_once_with("eng-1", "exploitation", actor="operator(tui)")
+
     def test_decide_without_pending_returns_false(self):
         self.assertFalse(GateQueue().decide("eng-1", "exploitation", approve=True))
 

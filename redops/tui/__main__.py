@@ -1,3 +1,5 @@
-from redops.tui.app import main
+import sys
 
-main()
+from redops.tui.launcher import launch
+
+sys.exit(launch())

@@ -33,6 +33,7 @@ Scope is a YAML file (see `localhost_scope.yaml`): `domains`, `cidr_ranges`, `al
 redops plan  --target app.example --scope scope.yaml     # preview, sends nothing
 redops start --target app.example --scope scope.yaml     # shows the plan, asks to confirm active probes
 redops db-status                                         # stores, schema versions, integrity
+redops tui                                               # operator TUI (needs Bun; see docs/tui.md)
 ```
 
 `start` refuses to run active probes without confirmation (`--yes` or an interactive prompt). A run with partial, failed, cancelled or degraded parts is reported as `INCOMPLETE`, never as complete. More: `docs/operator-view.md`, `docs/persistence.md`, `docs/llm-budget.md`, `docs/audit-ledger.md`.
@@ -45,6 +46,7 @@ ruff check redops tests scripts  # correctness lint
 mypy                             # type check (see pyproject for the known-debt list)
 python -m build                  # sdist + wheel
 docker build -f Dockerfile.test -t redops-test . && docker run --rm redops-test
+(cd redops/tui/opentui && bun install --frozen-lockfile && bunx tsc --noEmit && bun test)   # TUI front end
 ```
 
 CI (`.github/workflows/ci.yml`) runs all of the above on pull requests and on `main`.

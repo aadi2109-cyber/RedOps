@@ -461,6 +461,13 @@ def report(
 
 
 @app.command()
+def tui() -> None:
+    """Open the operator TUI (OpenTUI front end; needs Bun). Plans, approvals and the audit ledger run in this Python runtime."""
+    from redops.tui.launcher import launch
+    raise typer.Exit(code=launch())
+
+
+@app.command()
 def init_db() -> None:
     try:
         init_schema()

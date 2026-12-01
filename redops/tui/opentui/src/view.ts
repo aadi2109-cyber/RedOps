@@ -1,0 +1,217 @@
+// Pure view-model helpers: no renderer, so they are unit-tested directly.
+import { StyledText, bg, bold, fg } from "@opentui/core"
+import type { TextChunk } from "@opentui/core"
+import { C, LEVEL_COLOR, type Level } from "./theme"
+
+export type Chunk = TextChunk
+export type Line = Chunk[]
+
+export const plain = (s: string, color: string = C.text): Chunk => fg(color)(s)
+export const dim = (s: string): Chunk => fg(C.muted)(s)
+
+/** Lines of chunks -> one StyledText. */
+export function styled(lines: Line[]): StyledText {
+  const out: Chunk[] = []
+  lines.forEach((l, i) => {
+    if (i) out.push(plain("\n"))
+    out.push(...l)
+  })
+  return new StyledText(out.length ? out : [plain("")])
+}
+
+export function clip(s: string, width: number): string {
+  if (width <= 0) return ""
+  s = s.replace(/\s+/g, " ")
+  return s.length <= width ? s : width > 1 ? s.slice(0, width - 1) + "…" : s.slice(0, width)
+}
+
+export const pad = (s: string, width: number) => clip(s, width).padEnd(width)
+
+// ── status words ────────────────────────────────────────────────────────────
+
+/** Task/phase kind -> colour. Only "ok" is green; partial/blocked are amber; the rest red. */
+export function kindColor(kind: string): string {
+  switch (kind) {
+    case "ok":
+      return C.success
+    case "running":
+      return C.info
+    case "partial":
+    case "blocked":
+      return C.tertiary
+    case "cancelled":
+      return C.secondary
+    default:
+      return C.error
+  }
+}
+
+export function severityColor(sev: string): string {
+  switch (sev.toLowerCase()) {
+    case "critical":
+      return C.error
+    case "high":
+      return C.secondary
+    case "medium":
+      return C.tertiary
+    case "low":
+      return C.info
+    default:
+      return C.muted
+  }
+}
+
+export const severityShort = (sev: string) =>
+  ({ critical: "CRIT", high: "HIGH", medium: "MED", low: "LOW", info: "INFO" } as Record<string, string>)[
+    sev.toLowerCase()
+  ] ?? sev.toUpperCase().slice(0, 4)
+
+export interface PhaseRow {
+  phase: string
+  state: string
+  tasks: number
+  incomplete: boolean
+  problems: number
+  started_at: string
+  finished_at: string
+}
+
+/** A phase with failed/partial/blocked tasks is never labelled plain DONE. */
+export function phaseLabel(p: PhaseRow): { text: string; color: string } {
+  if (p.state === "DONE" && p.incomplete) return { text: `PARTIAL (${p.problems} issue${p.problems === 1 ? "" : "s"})`, color: C.tertiary }
+  switch (p.state) {
+    case "DONE":
+      return { text: "DONE", color: C.success }
+    case "RUNNING":
+      return { text: "RUNNING", color: C.info }
+    case "GATE":
+      return { text: "GATE", color: C.secondary }
+    case "DECLINED":
+      return { text: "DECLINED", color: C.tertiary }
+    case "SKIPPED":
+      return { text: "SKIPPED", color: C.muted }
+    case "UNKNOWN":
+      return { text: "-", color: C.muted }
+    default:
+      return { text: "QUEUED", color: C.muted }
+  }
+}
+
+export function phaseDuration(p: PhaseRow): string {
+  if (!p.started_at || !p.finished_at) return "—"
+  const s = Math.max(0, Math.round((Date.parse(p.finished_at) - Date.parse(p.started_at)) / 1000))
+  return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`
+}
+
+export interface Snapshot {
+  engagement_id: string
+  live: boolean
+  status: string
+  outcome: string
+  reasons: string[]
+  target: string
+  runbook: string
+  goal: string
+  scope_path: string
+  runbook_gates?: string[]
+  phases: PhaseRow[]
+  findings: Array<{ priority: number; severity: string; type: string; title: string; state: string; target: string }>
+  severity_counts: Record<string, number>
+  investigations: Array<{ finding: string; playbook: string; status: string; steps: string; awaiting: string }>
+  gates: Array<{ phase: string; reason: string }>
+  tasks: Array<{ capability: string; label: string; kind: string; findings: string; ops: string; detail: string }>
+  counts: Record<string, number>
+  status_lines: string[]
+  budget: any
+  audit: { state: string; detail: string } | null
+  approvals: Array<{ phase: string; decision: string; actor: string; at: string }>
+  cancel_requested: string
+  scope_denials: number
+  events: number
+  started_at?: string
+  finished_at?: string
+}
+
+export interface Banner {
+  text: string
+  color: string
+}
+
+/**
+ * The headline verdict. A run that is not clean is never shown as complete:
+ * INCOMPLETE, failed and degraded-audit states each get their own loud banner.
+ */
+export function banners(s: Snapshot): Banner[] {
+  const out: Banner[] = []
+  if (s.audit && s.audit.state === "degraded") out.push({ text: `AUDIT DEGRADED: ${s.audit.detail}`, color: C.error })
+  if (s.budget?.halted) out.push({ text: `LLM BUDGET HALTED: ${s.budget.halt_reason}`, color: C.error })
+  else if (s.budget?.warned) out.push({ text: "LLM budget warning threshold reached", color: C.tertiary })
+  if (s.cancel_requested) out.push({ text: `CANCEL REQUESTED: ${s.cancel_requested}`, color: C.secondary })
+  if (s.outcome === "INCOMPLETE") out.push({ text: `INCOMPLETE: ${s.reasons.join("; ")}`, color: C.tertiary })
+  else if (s.outcome === "failed") out.push({ text: `RUN FAILED: ${s.reasons.join("; ")}`, color: C.error })
+  else if (s.outcome === "complete") out.push({ text: "complete: nothing partial, failed, cancelled or unaudited", color: C.success })
+  else if (s.live && s.status === "running") out.push({ text: "running", color: C.info })
+  return out
+}
+
+export interface AuditInfo {
+  path: string
+  verification: { ok: boolean; records: number; legacy_lines: number; errors: any[]; head_checked: boolean; missing?: boolean }
+  health: { state: string; detail?: string; last_error?: string; failed_writes?: number; buffered?: number; dropped?: number } | null
+  approvals: Array<{ phase: string; decision: string; actor: string; at: string; task_ids?: string[]; capabilities?: string[] }>
+  summary_audit: any
+}
+
+/** Footer badge: verified only when the chain verifies AND the writer is healthy. */
+export function ledgerBadge(a: AuditInfo | null): Banner {
+  if (!a) return { text: "ledger: unknown", color: C.muted }
+  if (a.health && a.health.state === "degraded") return { text: "ledger: DEGRADED", color: C.error }
+  if (!a.verification.ok) return { text: `ledger: FAILED verification (${a.verification.errors.length})`, color: C.error }
+  if (a.verification.missing) return { text: "ledger: empty", color: C.muted }
+  return { text: "ledger: verified", color: C.success }
+}
+
+export interface StreamEvent {
+  seq: number
+  at: string
+  tag: string
+  level: Level
+  text: string
+}
+
+export const clock = (iso: string) => (iso.length >= 19 ? iso.slice(11, 19) : iso || "--:--:--")
+
+export function eventLine(e: StreamEvent, width: number): Line {
+  const tag = `[${e.tag}]`
+  const color = LEVEL_COLOR[e.level] ?? C.info
+  return [dim(clock(e.at) + " "), fg(color)(tag.padEnd(15)), plain(clip(e.text, Math.max(10, width - 27)))]
+}
+
+// ── tables ──────────────────────────────────────────────────────────────────
+
+export interface Column<T> {
+  label: string
+  width: number | "flex"
+  cell: (row: T) => { text: string; color?: string }
+}
+
+/** Header + rows as styled lines. The selected row is highlighted and prefixed with ▶. */
+export function tableLines<T>(cols: Column<T>[], rows: T[], width: number, selected = -1): Line[] {
+  const fixed = cols.reduce((n, c) => n + (c.width === "flex" ? 0 : c.width + 1), 2)
+  const flex = Math.max(8, width - fixed)
+  const w = (c: Column<T>) => (c.width === "flex" ? flex : c.width)
+  const header: Line = [dim("  " + cols.map((c) => pad(c.label.toUpperCase(), w(c))).join(" "))]
+  const body = rows.map((r, i) => {
+    const sel = i === selected
+    const line: Line = [sel ? fg(C.primary)("▶ ") : plain("  ")]
+    cols.forEach((c, j) => {
+      const cell = c.cell(r)
+      const chunk = fg(cell.color ?? C.text)(pad(cell.text, w(c)) + (j < cols.length - 1 ? " " : ""))
+      line.push(sel ? bg(C.selected)(chunk) : chunk)
+    })
+    return line
+  })
+  return [header, ...body]
+}
+
+export const bolded = (s: string, color: string = C.text): Chunk => bold(fg(color)(s))
