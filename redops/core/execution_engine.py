@@ -260,8 +260,8 @@ class ExecutionEngine:
             self._publish(Event(
                 type=TASK_FAILED, engagement_id=engagement_id,
                 publisher="execution_engine",
-                payload={"task_id": task.id, "reason": reason,
-                         "authority_attempt": exc.authority},
+                payload=self._task_payload(task, "invalid_task", reason,
+                                           authority_attempt=exc.authority),
             ))
             return TaskResult(task_id=task.id, status="invalid_task", error=reason)
 
@@ -281,7 +281,7 @@ class ExecutionEngine:
             self._publish(Event(
                 type=TASK_FAILED, engagement_id=engagement_id,
                 publisher="execution_engine",
-                payload={"task_id": task.id, "reason": str(exc)},
+                payload=self._task_payload(task, "scope_blocked", str(exc)),
             ))
             return result
 
@@ -310,7 +310,7 @@ class ExecutionEngine:
             self._publish(Event(
                 type=TASK_FAILED, engagement_id=engagement_id,
                 publisher="execution_engine",
-                payload={"task_id": task.id, "reason": result.error},
+                payload=self._task_payload(task, "capability_unavailable", result.error or ""),
             ))
             return result
 
@@ -323,13 +323,8 @@ class ExecutionEngine:
             type=TASK_COMPLETED if result.status in ("success", "zero_results", "partial") else TASK_FAILED,
             engagement_id=engagement_id,
             publisher="execution_engine",
-            payload={"task_id": task.id, "status": result.status,
-                     "finding_count": len(result.findings),
-                     "outcome": result.outcome.value if result.outcome else None,
-                     "audit_degraded": self.audit_degraded(),
-                     "complete": result.result.complete if result.result else None,
-                     "attempted": result.result.attempted if result.result else None,
-                     "failed": result.result.failed if result.result else None},
+            payload=self._task_payload(task, result.status, result.error or "", result,
+                                       audit_degraded=self.audit_degraded()),
         ))
         return result
 
@@ -406,6 +401,24 @@ class ExecutionEngine:
             type=AUDIT_DEGRADED if health.state == "degraded" else AUDIT_RECOVERED,
             engagement_id="", publisher="audit_ledger", payload=health.to_dict(),
         ))
+
+    @staticmethod
+    def _task_payload(task, status: str, reason: str = "", result=None, **extra) -> dict:
+        """The one payload shape for task lifecycle events (CLI, TUI and ledger consumers
+        all read these keys): task_id, capability, target, status, outcome, reason,
+        finding_count, attempted, failed, complete."""
+        ar = getattr(result, "result", None)
+        payload = {
+            "task_id": task.id, "capability": getattr(task, "capability", ""),
+            "target": getattr(task, "target", ""), "status": status, "reason": reason,
+            "outcome": ar.outcome.value if ar else None,
+            "finding_count": len(getattr(result, "findings", []) or []),
+            "attempted": ar.attempted if ar else None,
+            "failed": ar.failed if ar else None,
+            "complete": ar.complete if ar else None,
+        }
+        payload.update(extra)
+        return payload
 
     # ── evidence & replay provenance ─────────────────────────────────────────
 
@@ -577,6 +590,11 @@ class ExecutionEngine:
             decision = self._policy.evaluate(task, engagement_id)
             if decision.code == "gate_required":
                 decision = PolicyDecision(False, "gate_blocked", decision.reason)
+            self._ledger_emit(
+                "gate_decision", engagement_id=engagement_id,
+                gate=getattr(task, "phase", ""), task_id=task.id, capability=task.capability,
+                status="approved" if decision.allowed else "not_approved",
+            )
 
         if decision.allowed:
             return None
@@ -595,7 +613,7 @@ class ExecutionEngine:
         self._publish(Event(
             type=TASK_FAILED, engagement_id=engagement_id,
             publisher="execution_engine",
-            payload={"task_id": task.id, "reason": decision.reason},
+            payload=self._task_payload(task, decision.code, decision.reason),
         ))
         return TaskResult(task_id=task.id, status=decision.code, error=decision.reason)
 

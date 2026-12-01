@@ -107,6 +107,12 @@ class BudgetService:
     # ── construction ────────────────────────────────────────────────────────
     @classmethod
     def from_settings(cls, settings, event_bus=None) -> "BudgetService":
+        from redops.persistence import ENGAGEMENT, store_path
+        return cls(CostTracker(store_path(settings, ENGAGEMENT)), cls.policy_from_settings(settings), event_bus)
+
+    @staticmethod
+    def policy_from_settings(settings) -> BudgetPolicy:
+        """The effective limits for ``settings`` (no database is opened)."""
         def num(value, default):
             return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else default
 
@@ -124,14 +130,12 @@ class BudgetService:
             for key, rates in raw.items():
                 provider, _, model = str(key).partition(":")
                 prices.append(((provider, model), (float(rates[0]), float(rates[-1]))))
-        policy = BudgetPolicy(
+        return BudgetPolicy(
             warn_at_usd=warn, halt_at_usd=halt,
             unknown_model_usd_per_1k=num(getattr(ct, "unknown_model_usd_per_1k", None), DEFAULT_UNKNOWN_USD_PER_1K),
             local_usd_per_1k=num(getattr(ct, "local_usd_per_1k", None), 0.0),
             model_prices=tuple(prices),
         )
-        from redops.persistence import ENGAGEMENT, store_path
-        return cls(CostTracker(store_path(settings, ENGAGEMENT)), policy, event_bus)
 
     def set_engagement(self, engagement_id: str) -> None:
         self._engagement = engagement_id

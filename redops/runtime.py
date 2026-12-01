@@ -15,12 +15,13 @@ from uuid import uuid4
 
 from redops.config import get_settings
 from redops.core.event_bus import EventBus
-from redops.core.events import ALL_EVENT_TYPES, GATE_REQUIRED, Event
+from redops.core.events import ALL_EVENT_TYPES, GATE_REQUIRED, OPERATOR_ABORTED, Event
 from redops.core.scope_gate import ScopeGate
 from redops.core.target import detect_target_type
 from redops.models import Engagement, EngagementRecord, FindingRecord, PhaseExecutionRecord, database, initialize_database
 from redops.models.goal import Goal
 from redops.orchestrator import RedOpsOrchestrator
+from redops.runbooks.library import get_runbook
 
 EventHandler = Callable[[Event], None]
 GateHandler = Callable[[Event, RedOpsOrchestrator], None]
@@ -44,8 +45,18 @@ def run_engagement(
     gate_handler: GateHandler,
     event_printer: EventHandler | None = None,
     write_report: bool = True,
+    confirmation=None,
+    state=None,
 ) -> dict:
-    """Run one engagement to completion. Returns a summary dict (status, id, report path)."""
+    """Run one engagement to completion. Returns a summary dict (status, id, report path).
+
+    The plan is computed here from the same inputs the run uses. If it contains active
+    probes, ``confirmation`` (a ``preflight.Confirmation`` naming that plan's digest) is
+    required, so the operator approves exactly what will run; otherwise
+    ``ConfirmationRequired`` is raised before anything starts. ``state`` is an optional
+    ``EngagementState`` that observes the run (and can cancel it).
+    """
+    from redops.preflight import build_preflight, require_confirmation
     from redops.core.agent_loop import AgentLoop
     from redops.core.cyber_agent import CyberAgent
     from redops.orchestrator.operator_log import OperatorLog
@@ -57,9 +68,19 @@ def run_engagement(
     scope_gate = ScopeGate(scope_definition, enforce_ports=settings.scope_enforce_ports, event_bus=event_bus)
     scope_gate.check(target)
 
+    plan = build_preflight(target=target, scope_definition=scope_definition, runbook=get_runbook(runbook),
+                           settings=settings, enforce_ports=settings.scope_enforce_ports)
+    require_confirmation(plan, confirmation)
+
     engagement_id = engagement_id or f"eng-{uuid4().hex[:8]}"
     target_type = detect_target_type(target)
     operator_log = OperatorLog(settings.operator_log_path)
+    operator_log.emit(
+        "engagement_preflight", engagement_id=engagement_id, plan_digest=plan.digest,
+        runbook=runbook, target=target, active=plan.requires_confirmation,
+        confirmed=bool(confirmation), confirmed_by=confirmation.confirmed_by if confirmation else "",
+        gates=plan.gates, plan=plan.to_dict(),
+    )
 
     goal_obj = Goal(
         description=goal or f"Pentest {target}",
@@ -107,6 +128,15 @@ def run_engagement(
         settings=settings,
     )
     agent_loop.set_cyber_agent(cyber_agent)
+    if state is not None:
+        state.engagement_id = engagement_id
+        state.attach(event_bus)
+
+        def _cancel(reason: str) -> None:
+            event_bus.publish(Event(type=OPERATOR_ABORTED, engagement_id=engagement_id,
+                                    publisher="operator", payload={"reason": reason}))
+            orchestrator.execution_engine.cancel_all(reason)
+        state.bind_cancel(_cancel)
 
     result = asyncio.run(agent_loop.run(engagement))
     summary = {"engagement_id": engagement_id, "status": result.status, "total_findings": result.total_findings,

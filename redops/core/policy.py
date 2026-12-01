@@ -13,6 +13,7 @@ emits (chosen capability, suggested options) is trusted to satisfy a safety chec
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
 from redops.core.capability_registry import CAPABILITY_REGISTRY, get_capability
@@ -38,6 +39,23 @@ class PolicyDecision:
     notes: list[str] = field(default_factory=list)  # option coercions applied
 
 
+@dataclass(frozen=True)
+class ApprovalRecord:
+    """One operator decision on a gate, tied to the engagement and the tasks waiting on it."""
+    engagement_id: str
+    phase: str
+    decision: str            # "approved" | "declined"
+    actor: str
+    timestamp: str
+    task_ids: tuple[str, ...] = ()
+    capabilities: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict:
+        return {"engagement_id": self.engagement_id, "phase": self.phase,
+                "decision": self.decision, "actor": self.actor, "timestamp": self.timestamp,
+                "task_ids": list(self.task_ids), "capabilities": list(self.capabilities)}
+
+
 class GateKeeper:
     """
     Tracks operator gate approvals per (engagement_id, phase). Subscribes to
@@ -45,13 +63,20 @@ class GateKeeper:
 
     An approval only ever un-gates the specific gated phase it names — approving
     an exploitation gate must NOT implicitly approve post_exploitation.
+
+    Every approve/decline is also kept as an ``ApprovalRecord`` naming the engagement,
+    the gated phase and the tasks that were waiting on it (learned from GATE_REQUIRED).
     """
 
     def __init__(self, event_bus=None) -> None:
         self._approved: set[tuple[str, str]] = set()
+        self._waiting: dict[tuple[str, str], dict[str, str]] = {}   # (eng, phase) -> {task_id: capability}
+        self._records: list[ApprovalRecord] = []
         if event_bus is not None:
-            from redops.core.events import OPERATOR_APPROVED
+            from redops.core.events import GATE_REQUIRED, OPERATOR_APPROVED, OPERATOR_DECLINED
+            event_bus.subscribe(GATE_REQUIRED, self.on_gate_required)
             event_bus.subscribe(OPERATOR_APPROVED, self.on_operator_approved)
+            event_bus.subscribe(OPERATOR_DECLINED, self.on_operator_declined)
 
     def approve(self, engagement_id: str, phase: str) -> None:
         if phase:
@@ -60,11 +85,43 @@ class GateKeeper:
     def is_approved(self, engagement_id: str, phase: str) -> bool:
         return (engagement_id, phase) in self._approved
 
+    def waiting_on(self, engagement_id: str, phase: str) -> dict[str, str]:
+        """task_id -> capability for tasks currently blocked on this gate."""
+        return dict(self._waiting.get((engagement_id, phase), {}))
+
+    def approvals(self, engagement_id: str | None = None) -> list[ApprovalRecord]:
+        return [r for r in self._records if engagement_id in (None, r.engagement_id)]
+
+    def on_gate_required(self, event) -> None:
+        payload = getattr(event, "payload", {}) or {}
+        phase = payload.get("phase") or ""
+        task_id = payload.get("task_id")
+        if phase and task_id:
+            self._waiting.setdefault((event.engagement_id, phase), {})[str(task_id)] = str(
+                payload.get("capability", ""))
+
+    def _record(self, event, decision: str, phase: str) -> None:
+        payload = getattr(event, "payload", {}) or {}
+        waiting = self._waiting.get((event.engagement_id, phase), {})
+        self._records.append(ApprovalRecord(
+            engagement_id=event.engagement_id, phase=phase, decision=decision,
+            actor=str(payload.get("actor", "operator")),
+            timestamp=datetime.now(timezone.utc).isoformat(),
+            task_ids=tuple(waiting), capabilities=tuple(sorted(set(waiting.values()))),
+        ))
+
     def on_operator_approved(self, event) -> None:
         payload = getattr(event, "payload", {}) or {}
         target_phase = self._resolve_phase(payload)
         if target_phase:
             self._approved.add((event.engagement_id, target_phase))
+            self._record(event, "approved", target_phase)
+
+    def on_operator_declined(self, event) -> None:
+        payload = getattr(event, "payload", {}) or {}
+        phase = self._resolve_phase(payload) or str(payload.get("phase", ""))
+        if phase:
+            self._record(event, "declined", phase)
 
     @staticmethod
     def _resolve_phase(payload: dict) -> str | None:
