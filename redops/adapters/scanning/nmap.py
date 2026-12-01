@@ -7,6 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from redops.adapters.base import ToolAdapter
+from redops.adapters.results import ErrorKind
 from redops.core.plugin_registry import PluginRegistry, ToolMetadata
 from redops.models.finding import Finding
 
@@ -67,7 +68,8 @@ class NmapAdapter(ToolAdapter):
             return []
         try:
             root = ET.fromstring(raw)
-        except ET.ParseError:
+        except ET.ParseError as exc:
+            self.report.mark_output_unusable(ErrorKind.PARSE, f"nmap XML could not be parsed: {exc}")
             return []
         results = []
         for host in root.findall("host"):

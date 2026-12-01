@@ -195,8 +195,15 @@ class EngagementsScreen(Screen):
                     e.engagement_id, str(e.payload.get("phase", e.payload.get("reason", "?"))),
                     str(e.payload.get("reason", "")), o),
             )
-            _ACTIVE[engagement_id]["status"] = summary["status"]
-            self.app.call_from_thread(self.notify, f"{engagement_id}: {summary['status']}")
+            incomplete = summary.get("incomplete_runs") or []
+            _ACTIVE[engagement_id]["status"] = (
+                f"{summary['status']} (incomplete coverage: {len(incomplete)} run(s))" if incomplete
+                else summary["status"]
+            )
+            self.app.call_from_thread(
+                self.notify, f"{engagement_id}: {_ACTIVE[engagement_id]['status']}",
+                severity="warning" if incomplete else "information",
+            )
         except Exception as exc:
             if engagement_id:
                 _ACTIVE[engagement_id]["status"] = "failed"

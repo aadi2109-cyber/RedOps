@@ -17,6 +17,8 @@ letting the calling AgentLoop use its existing graph-walk path.
 """
 from __future__ import annotations
 
+from redops.adapters.results import USABLE_STATUSES
+
 import json
 import logging
 from dataclasses import dataclass, field
@@ -232,10 +234,12 @@ class CyberAgent:
 
             all_findings.extend(result.findings)
 
-            if result.status in ("success", "zero_results"):
+            if result.status in USABLE_STATUSES:
                 successful_runs += 1
                 n = len(result.findings)
                 summary = f"{cap_id}: {n} findings" if n else f"{cap_id}: ran, no findings"
+                if result.status == "partial":
+                    summary += f" (PARTIAL coverage: {result.error})"
                 self._memory.update_phase_summary(cap_id, summary)
                 logger.info("[CyberAgent] %s → %d findings", cap_id, n)
             else:
@@ -271,7 +275,7 @@ class CyberAgent:
             rationale=f"CyberAgent selected {cap_id}",
         )
         result = await self._engine.execute_task(task)
-        if result.status in ("success", "zero_results"):
+        if result.status in USABLE_STATUSES:
             self._memory.record_capability_run(cap_id, engagement_id, status=result.status)
         for finding in result.findings:
             self._memory.write_finding(finding)
@@ -296,7 +300,7 @@ class CyberAgent:
             result = await self._execute_capability(
                 pre, {}, engagement, target_type, objective, engagement_id,
             )
-            if result.status not in ("success", "zero_results"):
+            if result.status not in USABLE_STATUSES:
                 logger.warning("[CyberAgent] Prerequisite %s failed: %s", pre, result.error or result.status)
                 return False
             completed.add(pre)

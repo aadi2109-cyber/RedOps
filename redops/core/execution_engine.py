@@ -4,7 +4,12 @@ import asyncio
 import time
 from dataclasses import dataclass, field
 from uuid import uuid4
+import logging
 
+from redops.adapters.results import (
+    AdapterError, AdapterOutcome, AdapterResult, ErrorKind, OperationReport,
+    classify_outcome,
+)
 from redops.core.capability_registry import get_capability
 from redops.core.events import (
     Event,
@@ -33,12 +38,19 @@ from redops.core.supervision import (
 )
 
 
+logger = logging.getLogger(__name__)
+
+
 class InvalidFinding(ValueError):
     pass
 
 
+# Statuses that *may* be retried. Whether a given result IS retried is decided by
+# its structured errors (see adapters/results.py): only a FAILED outcome whose
+# errors are all transient (network, tool exit) gets a second attempt.
 RETRYABLE     = {"tool_error", "parse_error"}
 NON_RETRYABLE = {
+    "partial",
     "scope_blocked", "timeout", "cancelled", "zero_results", "opsec_blocked",
     "prereq_blocked", "gate_blocked", "runbook_excluded", "phase_excluded",
     "capability_unavailable",
@@ -59,6 +71,20 @@ class TaskResult:
     # False only when a timed-out/cancelled worker did not stop within the grace
     # period and was marked orphaned; it may still be running.
     worker_stopped: bool = True
+    # Typed outcome contract (None for results that never reached an adapter:
+    # scope/policy/opsec blocks, unavailable capability).
+    result: AdapterResult | None = None
+
+    @property
+    def outcome(self) -> AdapterOutcome | None:
+        return self.result.outcome if self.result else None
+
+    @property
+    def retryable(self) -> bool:
+        return (
+            self.status in RETRYABLE and self.result is not None
+            and self.result.outcome is AdapterOutcome.FAILED and self.result.retryable
+        )
 
 
 @dataclass
@@ -88,7 +114,7 @@ class ExecutionEngine:
     def __init__(
         self, scope_gate, plugin_registry, event_bus, runbook=None,
         memory_manager=None, gatekeeper=None, policy=None, ledger=None,
-        stop_grace: float = 10.0,
+        stop_grace: float = 10.0, retry_delay: float = 5.0,
     ) -> None:
         self._scope_gate = scope_gate
         self._registry   = plugin_registry
@@ -99,10 +125,12 @@ class ExecutionEngine:
         # Seconds a timed-out/cancelled adapter gets to stop before it is
         # reported as orphaned instead of stopped.
         self.stop_grace = stop_grace
+        self.retry_delay = retry_delay
         self._runs: dict[str, _ActiveRun] = {}
         self._task_states: dict[str, TaskState] = {}
         self._orphans: set[str] = set()
         self._closed = False
+        self._coverage: dict[str, list[dict]] = {}
         # The single Policy Enforcement Point. Both the Planner (graph-walk) and
         # CyberAgent (LLM tool-calling) paths reach subprocesses only through here.
         self._policy = policy or PolicyEngine(
@@ -156,13 +184,22 @@ class ExecutionEngine:
             await asyncio.wait(futures, timeout=self.stop_grace)
         return not self._orphans
 
+    def coverage(self, engagement_id: str) -> list[dict]:
+        """One record per adapter run for the engagement: capability, tool, target,
+        status and the typed AdapterResult as a dict. Includes partial/failed runs."""
+        return list(self._coverage.get(engagement_id, []))
+
+    def incomplete_coverage(self, engagement_id: str) -> list[dict]:
+        """Runs whose coverage was NOT complete (partial, failed, timed out, cancelled)."""
+        return [c for c in self.coverage(engagement_id) if not c["result"]["complete"]]
+
     def _set_state(self, task_id: str, state: TaskState) -> None:
         self._task_states[task_id] = state
 
     @staticmethod
     def _terminal_state(status: str) -> TaskState:
-        if status in ("success", "zero_results"):
-            return TaskState.COMPLETED
+        if status in ("success", "zero_results", "partial"):
+            return TaskState.COMPLETED  # finished running; "partial" is in the result, not the state
         if status == "timeout":
             return TaskState.TIMED_OUT
         if status == "cancelled":
@@ -244,11 +281,15 @@ class ExecutionEngine:
         # 4. Run with retry on retryable failures
         result = await self._run_with_retry(adapter, task, engagement_id)
         self._publish(Event(
-            type=TASK_COMPLETED if result.status == "success" else TASK_FAILED,
+            type=TASK_COMPLETED if result.status in ("success", "zero_results", "partial") else TASK_FAILED,
             engagement_id=engagement_id,
             publisher="execution_engine",
             payload={"task_id": task.id, "status": result.status,
-                     "finding_count": len(result.findings)},
+                     "finding_count": len(result.findings),
+                     "outcome": result.outcome.value if result.outcome else None,
+                     "complete": result.result.complete if result.result else None,
+                     "attempted": result.result.attempted if result.result else None,
+                     "failed": result.result.failed if result.result else None},
         ))
         return result
 
@@ -369,9 +410,9 @@ class ExecutionEngine:
     async def _run_with_retry(self, adapter, task, engagement_id: str) -> TaskResult:
         for attempt in range(2):
             result = await self._run_once(adapter, task, engagement_id)
-            if result.status not in RETRYABLE or attempt == 1 or self._closed:
+            if not result.retryable or attempt == 1 or self._closed:
                 break
-            await asyncio.sleep(5)
+            await asyncio.sleep(self.retry_delay)
         return result
 
     @staticmethod
@@ -397,6 +438,7 @@ class ExecutionEngine:
         # adapter, its subprocesses and its HTTP client observe it.
         token = CancelToken(timeout=adapter.timeout_seconds)
         adapter.cancel_token = token
+        report = adapter.reset_report() if hasattr(adapter, "reset_report") else OperationReport()
         if http_client is not None:
             http_client.cancel_token = token
         run = _ActiveRun(token=token, loop=loop, cancel_event=asyncio.Event())
@@ -465,44 +507,69 @@ class ExecutionEngine:
             self._publish(Event(
                 type=TOOL_COMPLETED, engagement_id=engagement_id,
                 publisher="execution_engine",
-                payload={"tool": adapter.name, "finding_count": len(findings)},
+                payload={"tool": adapter.name, "finding_count": len(findings),
+                         "operations_attempted": report.attempted,
+                         "operations_failed": report.failed},
             ))
             duration_ms = int((loop.time() - start) * 1000)
-            status = "success" if findings else "zero_results"
+            outcome = classify_outcome(report, len(findings))
+            adapter_result = self._adapter_result(outcome, report, op_id, fact_ids, len(findings))
+            if outcome is AdapterOutcome.SUCCESS:
+                status = "success" if findings else "zero_results"
+            elif outcome is AdapterOutcome.PARTIAL:
+                status = "partial"
+            else:
+                status = "tool_error"
             result = TaskResult(
                 task_id=task.id, status=status, findings=findings,
                 raw_output={"stdout": raw_out, "stderr": raw_err},
-                duration_ms=duration_ms,
+                duration_ms=duration_ms, result=adapter_result,
+                error=None if outcome is AdapterOutcome.SUCCESS else self._summarize(adapter_result),
             )
 
         except AdapterTimeout:
-            result = TaskResult(
-                task_id=task.id, status="timeout", findings=[],
-                error=f"{adapter.name} exceeded {adapter.timeout_seconds}s",
-                duration_ms=int((loop.time() - start) * 1000),
-                worker_stopped=worker_stopped,
+            result = self._failure_result(
+                task, "timeout", AdapterOutcome.TIMED_OUT, report, op_id,
+                ErrorKind.TIMEOUT, f"{adapter.name} exceeded {adapter.timeout_seconds}s",
+                loop, start, worker_stopped,
             )
         except AdapterCancelled as exc:
-            result = TaskResult(
-                task_id=task.id, status="cancelled", findings=[],
-                error=f"{adapter.name} cancelled: {exc}",
-                duration_ms=int((loop.time() - start) * 1000),
-                worker_stopped=worker_stopped,
+            result = self._failure_result(
+                task, "cancelled", AdapterOutcome.CANCELLED, report, op_id,
+                ErrorKind.CANCELLED, f"{adapter.name} cancelled: {exc}",
+                loop, start, worker_stopped,
             )
         except InvalidFinding as exc:
-            result = TaskResult(
-                task_id=task.id, status="parse_error", findings=[], error=str(exc),
-                duration_ms=int((loop.time() - start) * 1000),
+            result = self._failure_result(
+                task, "parse_error", AdapterOutcome.FAILED, report, op_id,
+                ErrorKind.PARSE, str(exc), loop, start, worker_stopped,
+            )
+        except FileNotFoundError as exc:
+            # Recorded by ToolAdapter.run_command when it knows the binary; this
+            # also covers adapters that start tools another way.
+            if not any(e.kind is ErrorKind.TOOL_MISSING for e in report.errors):
+                report.record_failure(ErrorKind.TOOL_MISSING, f"required file or tool not found: {exc.filename or exc}")
+            self._publish_tool_failed(adapter, exc)
+            result = self._failure_result(
+                task, "tool_error", AdapterOutcome.FAILED, report, op_id,
+                None, "", loop, start, worker_stopped,
+            )
+        except OSError as exc:
+            # Network/IO failure from an adapter that did not record it itself.
+            self._publish_tool_failed(adapter, exc)
+            result = self._failure_result(
+                task, "tool_error", AdapterOutcome.FAILED, report, op_id,
+                ErrorKind.NETWORK, f"{type(exc).__name__}: {exc}", loop, start, worker_stopped,
             )
         except Exception as exc:
-            self._publish(Event(
-                type=TOOL_FAILED, engagement_id=engagement_id,
-                publisher="execution_engine",
-                payload={"tool": getattr(adapter, "name", "unknown"), "error": str(exc)},
-            ))
-            result = TaskResult(
-                task_id=task.id, status="tool_error", findings=[], error=str(exc),
-                duration_ms=int((loop.time() - start) * 1000),
+            # Not an expected failure: a bug in an adapter or the engine. Report
+            # it as FAILED/INTERNAL (never retried, never a clean empty result)
+            # and make it loud.
+            logger.exception("Unexpected error in adapter %s", getattr(adapter, "name", "?"))
+            self._publish_tool_failed(adapter, exc)
+            result = self._failure_result(
+                task, "tool_error", AdapterOutcome.FAILED, report, op_id,
+                ErrorKind.INTERNAL, f"unexpected {type(exc).__name__}: {exc}", loop, start, worker_stopped,
             )
         finally:
             self._runs.pop(task.id, None)
@@ -522,12 +589,61 @@ class ExecutionEngine:
             status=result.status, finding_count=len(result.findings),
             duration_ms=result.duration_ms, rationale=getattr(task, "rationale", ""),
             error=result.error or "", worker_stopped=result.worker_stopped,
+            outcome=result.outcome.value if result.outcome else "",
+            attempted=result.result.attempted if result.result else 0,
+            failed=result.result.failed if result.result else 0,
+            skipped=result.result.skipped if result.result else 0,
         )
+        if result.result is not None:
+            self._coverage.setdefault(engagement_id, []).append({
+                "task_id": task.id, "capability": task.capability,
+                "tool": getattr(adapter, "name", ""), "target": exec_target,
+                "status": result.status, "result": result.result.to_dict(),
+            })
         self._ledger_emit(
             "evidence_linked", operation_id=op_id, engagement_id=engagement_id,
             fact_ids=fact_ids, tool=getattr(adapter, "name", ""),
         )
         return result
+
+    @staticmethod
+    def _adapter_result(outcome, report: OperationReport, op_id: str, fact_ids: list, finding_count: int) -> AdapterResult:
+        return AdapterResult(
+            outcome=outcome, attempted=report.attempted, completed=report.completed,
+            failed=report.failed, skipped=report.skipped, finding_count=finding_count,
+            warnings=tuple(report.warnings), errors=tuple(report.errors),
+            errors_truncated=report.errors_truncated, operation_id=op_id,
+            finding_ids=tuple(str(i) for i in fact_ids),
+        )
+
+    def _failure_result(self, task, status, outcome, report, op_id, kind, message,
+                        loop, start, worker_stopped) -> TaskResult:
+        if kind is not None:
+            report._add_error(AdapterError(kind, message))
+        adapter_result = self._adapter_result(outcome, report, op_id, [], 0)
+        return TaskResult(
+            task_id=task.id, status=status, findings=[],
+            error=message or self._summarize(adapter_result),
+            duration_ms=int((loop.time() - start) * 1000),
+            worker_stopped=worker_stopped, result=adapter_result,
+        )
+
+    @staticmethod
+    def _summarize(result: AdapterResult) -> str:
+        head = f"{result.outcome.value}: {result.completed}/{result.attempted} operations completed"
+        if result.failed:
+            head += f", {result.failed} failed"
+        if result.skipped:
+            head += f", {result.skipped} skipped by policy"
+        if result.errors:
+            head += f" (first error: {result.errors[0].message})"
+        return head
+
+    def _publish_tool_failed(self, adapter, exc: Exception) -> None:
+        self._publish(Event(
+            type=TOOL_FAILED, engagement_id="", publisher="execution_engine",
+            payload={"tool": getattr(adapter, "name", "unknown"), "error": str(exc)},
+        ))
 
     @staticmethod
     def _cleanup_adapter(adapter) -> None:

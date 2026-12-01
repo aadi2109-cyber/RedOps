@@ -119,5 +119,5 @@ class ReplayLog:
                 "options": op.options,
             }
             for op in ops
-            if op.status in ("success", "zero_results")
+            if op.status in ("success", "zero_results", "partial")
         ]

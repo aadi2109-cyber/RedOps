@@ -130,6 +130,9 @@ def start(
             event_printer=_cli_event_handler,
         )
         log_line("DONE", f"status={summary['status']} | findings={summary['total_findings']} | duration={summary['duration_seconds']:.1f}s")
+        for run in summary.get("incomplete_runs", []):
+            log_line("WARN", f"Incomplete coverage: {run['capability']} via {run['tool']} "
+                             f"= {run['outcome']} ({run['failed']}/{run['attempted']} operations failed)")
         if summary.get("report"):
             log_line("INFO", f"Report: {summary['report']}")
         elif summary.get("report_error"):

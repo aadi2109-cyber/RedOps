@@ -4,8 +4,7 @@ import json
 import subprocess
 import urllib.parse
 
-from redops.adapters.base import ToolAdapter
-from redops.core.supervision import AdapterCancelled, AdapterTimeout
+from redops.adapters.base import EXPECTED_HTTP_ERRORS, ToolAdapter
 from redops.core.plugin_registry import PluginRegistry, ToolMetadata
 from redops.models.finding import Finding
 
@@ -40,9 +39,17 @@ _SECURITY_HEADERS = {
 
 
 class _HttpStatusError(Exception):
+    """A response with status >= 400: received fine, but carries no finding signal."""
+
     def __init__(self, status: int) -> None:
         super().__init__(f"HTTP {status}")
         self.status = status
+
+
+# Failures already recorded in the run report by ToolAdapter.http_request.
+# Cancellation/timeout and genuine bugs are deliberately not listed, so they
+# propagate to ExecutionEngine.
+_EXPECTED = (*EXPECTED_HTTP_ERRORS, _HttpStatusError)
 
 
 class OwaspCheckerAdapter(ToolAdapter):
@@ -129,9 +136,7 @@ class OwaspCheckerAdapter(ToolAdapter):
     def _check_headers(self, url: str) -> None:
         try:
             resp = self._fetch(url, timeout=8)
-        except (AdapterCancelled, AdapterTimeout):
-            raise
-        except Exception:
+        except _EXPECTED:
             return
         headers = resp.headers
 
@@ -179,9 +184,7 @@ class OwaspCheckerAdapter(ToolAdapter):
                         "description": f"Sensitive path accessible: {path}",
                         "evidence": f"HTTP 200 on {url}",
                     })
-            except (AdapterCancelled, AdapterTimeout):
-                raise
-            except Exception:
+            except _EXPECTED:
                 continue
 
     def _check_sqli(self, url: str, params: list[str], method: str) -> None:
@@ -203,9 +206,7 @@ class OwaspCheckerAdapter(ToolAdapter):
                             "evidence": f"DB error in response to payload: {payload!r}",
                         })
                         return  # one hit per param is enough
-                except (AdapterCancelled, AdapterTimeout):
-                    raise
-                except Exception:
+                except _EXPECTED:
                     continue
 
     def _check_xss(self, url: str, params: list[str], method: str) -> None:
@@ -225,9 +226,7 @@ class OwaspCheckerAdapter(ToolAdapter):
                         "description": f"Reflected XSS on parameter '{param}'",
                         "evidence": f"Payload reflected unescaped in response",
                     })
-            except (AdapterCancelled, AdapterTimeout):
-                raise
-            except Exception:
+            except _EXPECTED:
                 continue
 
     def _check_open_redirect(self, url: str, params: list[str], method: str) -> None:
@@ -252,9 +251,7 @@ class OwaspCheckerAdapter(ToolAdapter):
                         "description": f"Open redirect on parameter '{param}'",
                         "evidence": f"Location: {location}",
                     })
-            except (AdapterCancelled, AdapterTimeout):
-                raise
-            except Exception:
+            except _EXPECTED:
                 continue
 
     def _check_cors(self, url: str) -> None:
@@ -272,9 +269,7 @@ class OwaspCheckerAdapter(ToolAdapter):
                     "description": f"CORS misconfiguration: Access-Control-Allow-Origin: {acao}",
                     "evidence": f"ACAO: {acao}, ACAC: {acac}",
                 })
-        except (AdapterCancelled, AdapterTimeout):
-            raise
-        except Exception:
+        except _EXPECTED:
             pass
 
     def _check_http_methods(self, url: str) -> None:
@@ -292,9 +287,7 @@ class OwaspCheckerAdapter(ToolAdapter):
                     "description": f"Dangerous HTTP methods enabled: {', '.join(dangerous)}",
                     "evidence": f"Allow: {allow}",
                 })
-        except (AdapterCancelled, AdapterTimeout):
-            raise
-        except Exception:
+        except _EXPECTED:
             pass
 
     # ── helpers ──────────────────────────────────────────────────────────────
@@ -306,8 +299,7 @@ class OwaspCheckerAdapter(ToolAdapter):
         Raises on 4xx/5xx like urllib.urlopen did, so callers keep treating
         error pages as "no signal".
         """
-        self.check_cancelled()
-        resp = self.http().request(
+        resp = self.http_request(
             method, url, headers=headers, timeout=timeout,
             follow_redirects=True, max_body_bytes=max_body_bytes,
         )
@@ -316,14 +308,13 @@ class OwaspCheckerAdapter(ToolAdapter):
         return resp
 
     def _send(self, url: str, params: dict, method: str, *, timeout: float, follow_redirects: bool):
-        self.check_cancelled()
         if method == "POST":
-            return self.http().request(
+            return self.http_request(
                 "POST", url, body=urllib.parse.urlencode(params).encode(),
                 headers={"Content-Type": "application/x-www-form-urlencoded"},
                 timeout=timeout, follow_redirects=follow_redirects, max_body_bytes=32768,
             )
-        return self.http().request(
+        return self.http_request(
             "GET", self._with_query(url, params),
             timeout=timeout, follow_redirects=follow_redirects, max_body_bytes=32768,
         )

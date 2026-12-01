@@ -5,7 +5,13 @@ import subprocess
 from abc import ABC, abstractmethod
 from typing import Any
 
+from redops.adapters.results import ErrorKind, OperationReport
+from redops.core.scope_aware_http import DestinationRejected, HttpProtocolError, HttpResponse, redact_url
 from redops.core.supervision import CancelToken, run_command
+
+# Failures an HTTP adapter should expect and record. Anything else (TypeError,
+# KeyError, ...) is a bug and must surface at the execution boundary.
+EXPECTED_HTTP_ERRORS = (OSError, HttpProtocolError, DestinationRejected)
 
 
 class ScopeViolationError(Exception):
@@ -25,16 +31,61 @@ class ToolAdapter(ABC):
     # adapter to stop. Long-running work must poll it or use run_command()/http().
     cancel_token: CancelToken | None = None
 
+    @property
+    def report(self) -> OperationReport:
+        """What this run attempted/completed/failed. Reset by ExecutionEngine per run."""
+        report = self.__dict__.get("_report")
+        if report is None:
+            report = self.__dict__["_report"] = OperationReport()
+        return report
+
+    def reset_report(self) -> OperationReport:
+        self.__dict__["_report"] = OperationReport()
+        return self.__dict__["_report"]
+
     def run_command(self, command: list[str], *, timeout: float | None = None) -> subprocess.CompletedProcess:
         """Run an external tool so it is terminated and reaped on timeout/cancel.
 
         Use this instead of subprocess.run for any engagement tool: a plain
-        subprocess.run cannot be stopped from outside.
+        subprocess.run cannot be stopped from outside. Records the command in
+        ``self.report``: a non-zero exit is a structured TOOL_EXIT failure and a
+        missing binary a TOOL_MISSING failure (which is then raised).
         """
-        return run_command(
-            command, cancel=self.cancel_token,
-            timeout=timeout if timeout is not None else self.timeout_seconds,
-        )
+        try:
+            proc = run_command(
+                command, cancel=self.cancel_token,
+                timeout=timeout if timeout is not None else self.timeout_seconds,
+            )
+        except FileNotFoundError as exc:
+            self.report.record_failure(ErrorKind.TOOL_MISSING, f"{command[0]} is not installed", command[0])
+            raise
+        if proc.returncode != 0:
+            tail = (proc.stderr or proc.stdout or "").strip().splitlines()[-1:] or [""]
+            self.report.record_failure(
+                ErrorKind.TOOL_EXIT, f"{command[0]} exited with {proc.returncode}: {tail[0][:200]}", command[0],
+            )
+        else:
+            self.report.record_ok()
+        return proc
+
+    def http_request(self, method: str, url: str, **kwargs) -> HttpResponse:
+        """Send one scope-checked request and record the outcome in ``self.report``.
+
+        Policy refusals are recorded as skipped (never retried); network errors as
+        NETWORK failures. Both are re-raised for the caller to handle; a received
+        response, whatever its status code, counts as a completed operation.
+        """
+        self.check_cancelled()
+        try:
+            resp = self.http().request(method, url, **kwargs)
+        except DestinationRejected as exc:
+            self.report.record_skipped(str(exc), redact_url(url))
+            raise
+        except EXPECTED_HTTP_ERRORS as exc:
+            self.report.record_failure(ErrorKind.NETWORK, f"{type(exc).__name__}: {exc}", redact_url(url))
+            raise
+        self.report.record_ok()
+        return resp
 
     def check_cancelled(self) -> None:
         """Cooperative checkpoint for loops in native Python adapters."""
