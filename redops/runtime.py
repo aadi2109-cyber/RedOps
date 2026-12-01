@@ -140,7 +140,8 @@ def run_engagement(
 
     result = asyncio.run(agent_loop.run(engagement))
     summary = {"engagement_id": engagement_id, "status": result.status, "total_findings": result.total_findings,
-               "duration_seconds": result.duration_seconds, "report": None}
+               "duration_seconds": result.duration_seconds, "report": None,
+               "failed_objectives": list(getattr(result, "failed_objectives", []) or [])}
 
     # Surface runs that did not fully cover their target so a CLI user is never
     # told a scan "completed" when some of it failed, timed out or was cancelled.

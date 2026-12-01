@@ -402,6 +402,15 @@ class TestSnapshotAndStream(BridgeCase):
         release.set()
         self.wait_run()
 
+    def test_a_failed_objective_is_shown_as_failed_with_its_reason(self):
+        def d(status, reason=""):
+            return B.describe_event(Event(type=E.OBJECTIVE_COMPLETED, engagement_id="e", publisher="x",
+                                          payload={"objective_id": "o1", "status": status, "reason": reason}))
+        self.assertEqual(d("COMPLETE"), ("OBJECTIVE", "info", "o1 completed"))
+        tag, level, text = d("FAILED", "No successful tool runs (0 attempted: none)")
+        self.assertEqual((tag, level), ("OBJECTIVE", "error"))
+        self.assertEqual(text, "o1 FAILED: No successful tool runs (0 attempted: none)")
+
     def test_describe_event_never_drops_unknown_types(self):
         tag, level, text = B.describe_event(Event(type="SomethingNew", engagement_id="e", publisher="x", payload={"a": 1}))
         self.assertEqual(tag, "SOMETHINGNEW")

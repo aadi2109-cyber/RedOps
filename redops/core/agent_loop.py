@@ -237,6 +237,7 @@ class AgentLoop:
                 _log.warning("[CyberAgent] Objective %s FAILED: %s", obj.id, report.summary)
             advanced = self._orchestrator.advance_objective(
                 engagement_id, status="COMPLETE" if report.status == "completed" else "FAILED",
+                reason="" if report.status == "completed" else str(report.summary or report.status),
             )
             if not advanced:
                 break

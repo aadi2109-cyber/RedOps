@@ -147,8 +147,8 @@ class TestEngagementStatus(unittest.TestCase):
         self.assertEqual(result.status, "failed")
         self.assertEqual(len(result.failed_objectives), 1)
         self.assertIn("obj-1", result.failed_objectives[0])
-        self.assertEqual(orch.advance_objective.call_args_list[0].kwargs, {"status": "FAILED"})
-        self.assertEqual(orch.advance_objective.call_args_list[1].kwargs, {"status": "COMPLETE"})
+        self.assertEqual(orch.advance_objective.call_args_list[0].kwargs, {"status": "FAILED", "reason": "no tools"})
+        self.assertEqual(orch.advance_objective.call_args_list[1].kwargs, {"status": "COMPLETE", "reason": ""})
 
     def test_all_objectives_completed_stays_complete(self):
         objs = [MagicMock(id="obj-1", description="a", gate=False, status="ACTIVE")]
