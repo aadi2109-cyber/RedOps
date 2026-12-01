@@ -33,6 +33,7 @@ from redops.core.events import (
 )
 from redops.core.opsec import get_policy
 from redops.core.policy import GATED_PHASES, PolicyDecision, PolicyEngine
+from redops.core.task_contract import TaskContractError, validate_task
 from redops.core.scope_aware_http import ScopedHttpClient
 from redops.core.scope_gate import ScopeViolation
 from redops.kernel.ledger import AuditUnavailable
@@ -238,6 +239,20 @@ class ExecutionEngine:
             publisher="execution_engine",
             payload={"task_id": task.id, "capability": task.capability, "target": task.target},
         ))
+
+        # 0. Task contract — shape only (known capability, matching phase, sane
+        # target/options, no authority keys). Authorization is decided below.
+        try:
+            validate_task(task)
+        except TaskContractError as exc:
+            reason = f"invalid task: {exc}"
+            self._publish(Event(
+                type=TASK_FAILED, engagement_id=engagement_id,
+                publisher="execution_engine",
+                payload={"task_id": task.id, "reason": reason,
+                         "authority_attempt": exc.authority},
+            ))
+            return TaskResult(task_id=task.id, status="invalid_task", error=reason)
 
         # 1. Scope gate — centralized, only place this is called
         try:

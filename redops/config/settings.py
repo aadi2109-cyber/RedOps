@@ -27,6 +27,7 @@ class MemoryConfig(BaseModel):
 class PlannerConfig(BaseModel):
     confidence_threshold: float = 0.7
     max_loop_iterations: int = 50
+    max_tool_calls: int = 100
     revisit_threshold: float = 0.3
 
 

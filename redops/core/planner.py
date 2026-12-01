@@ -13,6 +13,7 @@ from redops.core.capability_registry import (
 from redops.core.events import Event, PLAN_GENERATED, TASK_RANKED
 from redops.core.opsec import get_policy, OPSEC_LEVELS
 from redops.core.target import TARGET_CAPABILITY_MAP
+from redops.core.task_contract import TaskContractError, validate_llm_options
 
 logger = logging.getLogger(__name__)
 
@@ -138,6 +139,7 @@ class Planner:
 
         # 9. LLM ranks candidates (falls back to index order if no router)
         ranked, llm_options = self._llm_rank(candidates, input, engagement_id)
+        llm_options = self._vet_llm_options(ranked[0], llm_options)
 
         # 10. Build parallel group if top candidates share the same requires
         top = ranked[0]
@@ -319,6 +321,16 @@ class Planner:
         """
         return self._memory.get_completed_capabilities(engagement_id)
 
+    @staticmethod
+    def _vet_llm_options(cap, llm_options) -> dict:
+        """Advisory path: an invalid suggestion is dropped, never executed."""
+        try:
+            return validate_llm_options(cap.id, llm_options)
+        except TaskContractError as exc:
+            logger.warning("Rejected LLM options for %s%s: %s", cap.id,
+                           " (authority attempt)" if exc.authority else "", exc)
+            return {}
+
     def make_task(
         self,
         capability,
@@ -353,7 +365,12 @@ class Planner:
     ) -> Task:
         target = getattr(input.engagement, "target", "") or getattr(input.engagement, "name", "")
         engagement_id = input.engagement_id or getattr(input.engagement, "id", "")
-        options = self._build_options(cap, target, engagement_id, input, llm_options or {})
+        # The one gate every LLM-suggested option passes, for the graph planner and
+        # CyberAgent alike. Raises TaskContractError; plan() drops the suggestion
+        # and carries on, CyberAgent treats it as a rejected proposal.
+        llm_options = validate_llm_options(cap.id, llm_options)
+        options = self._build_options(cap, target, engagement_id, input, llm_options)
+        options["engagement_id"] = engagement_id  # trusted; same on every path
         return Task(
             id=str(uuid4()),
             capability=cap.id,

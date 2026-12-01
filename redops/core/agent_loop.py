@@ -12,7 +12,10 @@ from redops.core.events import (
     OPERATOR_ABORTED,
     Event,
 )
+import logging
+
 from redops.core.planner import ExecutionPlan
+from redops.core.task_contract import LoopGuard
 from redops.core.target import detect_target_type
 
 
@@ -90,6 +93,12 @@ class AgentLoop:
             )
 
         iteration = 0
+        planner_cfg = getattr(self._config, "planner", None)
+        guard = LoopGuard(
+            max_iterations=getattr(planner_cfg, "max_loop_iterations", 50),
+            max_tool_calls=getattr(planner_cfg, "max_tool_calls", 100),
+        )
+        self.stop_reason = ""
         while True:
             if self._aborted or self._goal_achieved:
                 break
@@ -97,6 +106,15 @@ class AgentLoop:
             plan = await self._plan(engagement, target_type, engagement_id)
 
             if self._should_exit(plan, iteration):
+                break
+
+            # Identical work offered again (e.g. a gate-declined capability) or a
+            # tool-call ceiling: stop rather than loop. Advisory; the engine still
+            # authorizes everything that does run.
+            refusal = self._admit_plan(plan, guard)
+            if refusal:
+                self.stop_reason = refusal
+                logging.getLogger(__name__).warning("[AgentLoop] stopping: %s", refusal)
                 break
 
             if plan.gate_required:
@@ -442,6 +460,17 @@ class AgentLoop:
                 except (ValueError, TypeError):
                     return False
         return True
+
+    @staticmethod
+    def _admit_plan(plan: ExecutionPlan, guard: LoopGuard) -> str | None:
+        tasks = list(plan.tasks)
+        if plan.parallel_group is not None:
+            tasks.extend(plan.parallel_group.tasks)
+        for t in tasks:
+            refusal = guard.admit(t.capability, t.target, t.options)
+            if refusal:
+                return refusal
+        return None
 
     def _should_exit(self, plan: ExecutionPlan, iteration: int) -> bool:
         max_iter = getattr(getattr(self._config, "planner", None), "max_loop_iterations", 50)
