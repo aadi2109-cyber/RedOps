@@ -28,6 +28,9 @@ from redops.core.opsec import get_policy
 from redops.core.policy import PolicyDecision, PolicyEngine
 from redops.core.scope_aware_http import ScopedHttpClient
 from redops.core.scope_gate import ScopeViolation
+from redops.core.supervision import (
+    AdapterCancelled, AdapterTimeout, CancelToken, TaskState,
+)
 
 
 class InvalidFinding(ValueError):
@@ -36,7 +39,7 @@ class InvalidFinding(ValueError):
 
 RETRYABLE     = {"tool_error", "parse_error"}
 NON_RETRYABLE = {
-    "scope_blocked", "timeout", "zero_results", "opsec_blocked",
+    "scope_blocked", "timeout", "cancelled", "zero_results", "opsec_blocked",
     "prereq_blocked", "gate_blocked", "runbook_excluded", "phase_excluded",
     "capability_unavailable",
 }
@@ -48,11 +51,22 @@ _REDACT_KEYS = ("api_key", "apikey", "token", "password", "secret", "authorizati
 @dataclass
 class TaskResult:
     task_id: str
-    status: str   # success|zero_results|scope_blocked|timeout|tool_error|parse_error|capability_unavailable|opsec_blocked
+    status: str   # success|zero_results|scope_blocked|timeout|cancelled|tool_error|parse_error|capability_unavailable|opsec_blocked
     findings: list = field(default_factory=list)
     raw_output: dict = field(default_factory=dict)
     duration_ms: int = 0
     error: str | None = None
+    # False only when a timed-out/cancelled worker did not stop within the grace
+    # period and was marked orphaned; it may still be running.
+    worker_stopped: bool = True
+
+
+@dataclass
+class _ActiveRun:
+    token: CancelToken
+    loop: asyncio.AbstractEventLoop
+    cancel_event: asyncio.Event
+    future: "asyncio.Future | None" = None
 
 
 @dataclass
@@ -74,6 +88,7 @@ class ExecutionEngine:
     def __init__(
         self, scope_gate, plugin_registry, event_bus, runbook=None,
         memory_manager=None, gatekeeper=None, policy=None, ledger=None,
+        stop_grace: float = 10.0,
     ) -> None:
         self._scope_gate = scope_gate
         self._registry   = plugin_registry
@@ -81,6 +96,13 @@ class ExecutionEngine:
         self._runbook    = runbook
         self._gatekeeper = gatekeeper
         self._ledger     = ledger
+        # Seconds a timed-out/cancelled adapter gets to stop before it is
+        # reported as orphaned instead of stopped.
+        self.stop_grace = stop_grace
+        self._runs: dict[str, _ActiveRun] = {}
+        self._task_states: dict[str, TaskState] = {}
+        self._orphans: set[str] = set()
+        self._closed = False
         # The single Policy Enforcement Point. Both the Planner (graph-walk) and
         # CyberAgent (LLM tool-calling) paths reach subprocesses only through here.
         self._policy = policy or PolicyEngine(
@@ -90,7 +112,75 @@ class ExecutionEngine:
             gatekeeper=gatekeeper,
         )
 
+    # ── lifecycle & cancellation ─────────────────────────────────────────────
+
+    def task_state(self, task_id: str) -> TaskState | None:
+        return self._task_states.get(task_id)
+
+    def task_states(self) -> dict[str, TaskState]:
+        return dict(self._task_states)
+
+    def orphaned_task_ids(self) -> set[str]:
+        """Tasks whose worker did not stop after cancel/timeout and may still be running."""
+        return set(self._orphans)
+
+    def cancel_task(self, task_id: str, reason: str = "user") -> bool:
+        """Ask a running task to stop. Idempotent and safe to call from any thread.
+
+        Returns True if the task is (still) running. The task is only reported
+        cancelled once its worker has actually stopped (or is marked orphaned).
+        """
+        run = self._runs.get(task_id)
+        if run is None:
+            return False
+        if run.token.cancel(reason):
+            self._set_state(task_id, TaskState.CANCELLING)
+            run.loop.call_soon_threadsafe(run.cancel_event.set)
+        return True
+
+    def cancel_all(self, reason: str = "user") -> int:
+        return sum(1 for task_id in list(self._runs) if self.cancel_task(task_id, reason))
+
+    async def shutdown(self, reason: str = "shutdown") -> bool:
+        """Stop accepting tasks, cancel everything running and wait for it to stop.
+
+        Idempotent. Returns True if no orphaned workers remain.
+        """
+        self._closed = True
+        futures = []
+        for task_id, run in list(self._runs.items()):
+            self.cancel_task(task_id, reason)
+            if run.future is not None:
+                futures.append(run.future)
+        if futures:
+            await asyncio.wait(futures, timeout=self.stop_grace)
+        return not self._orphans
+
+    def _set_state(self, task_id: str, state: TaskState) -> None:
+        self._task_states[task_id] = state
+
+    @staticmethod
+    def _terminal_state(status: str) -> TaskState:
+        if status in ("success", "zero_results"):
+            return TaskState.COMPLETED
+        if status == "timeout":
+            return TaskState.TIMED_OUT
+        if status == "cancelled":
+            return TaskState.CANCELLED
+        return TaskState.FAILED
+
     async def execute_task(self, task) -> TaskResult:
+        self._set_state(task.id, TaskState.QUEUED)
+        if self._closed:
+            self._set_state(task.id, TaskState.CANCELLED)
+            return TaskResult(task_id=task.id, status="cancelled",
+                              error="execution engine is shut down")
+        result = await self._execute_task(task)
+        if task.id not in self._orphans:
+            self._set_state(task.id, self._terminal_state(result.status))
+        return result
+
+    async def _execute_task(self, task) -> TaskResult:
         engagement_id = getattr(task, "engagement_id", "") or ""
         self._publish(Event(
             type=TASK_STARTED,
@@ -279,7 +369,7 @@ class ExecutionEngine:
     async def _run_with_retry(self, adapter, task, engagement_id: str) -> TaskResult:
         for attempt in range(2):
             result = await self._run_once(adapter, task, engagement_id)
-            if result.status not in RETRYABLE or attempt == 1:
+            if result.status not in RETRYABLE or attempt == 1 or self._closed:
                 break
             await asyncio.sleep(5)
         return result
@@ -303,6 +393,16 @@ class ExecutionEngine:
         exec_target = self._exec_target(task.target)
         fact_ids: list = []
         http_client = self._attach_http_client(adapter)
+        # One token per run: the engine sets it on timeout/cancel/shutdown, the
+        # adapter, its subprocesses and its HTTP client observe it.
+        token = CancelToken(timeout=adapter.timeout_seconds)
+        adapter.cancel_token = token
+        if http_client is not None:
+            http_client.cancel_token = token
+        run = _ActiveRun(token=token, loop=loop, cancel_event=asyncio.Event())
+        self._runs[task.id] = run
+        self._set_state(task.id, TaskState.RUNNING)
+        worker_stopped = True
         try:
             adapter.prepare()
             self._publish(Event(
@@ -311,10 +411,31 @@ class ExecutionEngine:
                 payload={"tool": adapter.name, "target": exec_target},
             ))
 
-            proc = await asyncio.wait_for(
-                loop.run_in_executor(None, adapter.execute, exec_target, task.options),
-                timeout=adapter.timeout_seconds,
-            )
+            future = loop.run_in_executor(None, adapter.execute, exec_target, task.options)
+            run.future = future
+            cancel_waiter = asyncio.ensure_future(run.cancel_event.wait())
+            try:
+                done, _ = await asyncio.wait(
+                    {future, cancel_waiter}, timeout=adapter.timeout_seconds,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+            except asyncio.CancelledError:
+                # The surrounding task was cancelled (Ctrl-C, shutdown): stop the
+                # worker before letting the cancellation propagate.
+                token.cancel("shutdown")
+                self._set_state(task.id, TaskState.CANCELLING)
+                worker_stopped = await self._wait_worker_stopped(future, task, adapter)
+                raise
+            finally:
+                cancel_waiter.cancel()
+            if future not in done:
+                # Timed out or cancelled by request. Tell the worker to stop and
+                # wait for it; "stopped" means the worker actually returned.
+                token.cancel("timeout")  # no-op if a user cancel got there first
+                self._set_state(task.id, TaskState.CANCELLING)
+                worker_stopped = await self._wait_worker_stopped(future, task, adapter)
+                token.raise_if_stopped()
+            proc = future.result()
             raw_out = adapter.capture_stdout(proc)
             raw_err = adapter.capture_stderr(proc)
             parsed  = adapter.parse(raw_out)
@@ -354,11 +475,19 @@ class ExecutionEngine:
                 duration_ms=duration_ms,
             )
 
-        except asyncio.TimeoutError:
+        except AdapterTimeout:
             result = TaskResult(
                 task_id=task.id, status="timeout", findings=[],
                 error=f"{adapter.name} exceeded {adapter.timeout_seconds}s",
                 duration_ms=int((loop.time() - start) * 1000),
+                worker_stopped=worker_stopped,
+            )
+        except AdapterCancelled as exc:
+            result = TaskResult(
+                task_id=task.id, status="cancelled", findings=[],
+                error=f"{adapter.name} cancelled: {exc}",
+                duration_ms=int((loop.time() - start) * 1000),
+                worker_stopped=worker_stopped,
             )
         except InvalidFinding as exc:
             result = TaskResult(
@@ -376,10 +505,11 @@ class ExecutionEngine:
                 duration_ms=int((loop.time() - start) * 1000),
             )
         finally:
-            try:
-                adapter.cleanup()
-            except Exception:
-                pass
+            self._runs.pop(task.id, None)
+            if worker_stopped:
+                self._cleanup_adapter(adapter)
+            # else: the worker may still be using its temp files; cleanup runs
+            # when it finally returns (see _wait_worker_stopped).
             if http_client is not None:
                 self._publish_http_decisions(http_client, task, engagement_id, op_id)
 
@@ -391,13 +521,54 @@ class ExecutionEngine:
             target=exec_target, options=self._redact(task.options),
             status=result.status, finding_count=len(result.findings),
             duration_ms=result.duration_ms, rationale=getattr(task, "rationale", ""),
-            error=result.error or "",
+            error=result.error or "", worker_stopped=result.worker_stopped,
         )
         self._ledger_emit(
             "evidence_linked", operation_id=op_id, engagement_id=engagement_id,
             fact_ids=fact_ids, tool=getattr(adapter, "name", ""),
         )
         return result
+
+    @staticmethod
+    def _cleanup_adapter(adapter) -> None:
+        try:
+            adapter.cleanup()
+        except Exception:
+            pass
+
+    async def _wait_worker_stopped(self, future, task, adapter) -> bool:
+        """Wait up to stop_grace for the adapter worker to return.
+
+        True: it stopped. False: it is marked orphaned (it may still be running);
+        its cleanup and final state are deferred until it does return.
+        """
+        done, _ = await asyncio.wait({future}, timeout=self.stop_grace)
+        if done:
+            if not future.cancelled():
+                future.exception()  # consume it: the cancel/timeout is reported instead
+            return True
+        self._orphans.add(task.id)
+        self._ledger_emit(
+            "worker_orphaned", engagement_id=getattr(task, "engagement_id", "") or "",
+            task_id=task.id, tool=getattr(adapter, "name", ""),
+            reason="adapter did not stop within the grace period",
+        )
+        self._publish(Event(
+            type=TOOL_FAILED, engagement_id=getattr(task, "engagement_id", "") or "",
+            publisher="execution_engine",
+            payload={"tool": getattr(adapter, "name", "unknown"), "task_id": task.id,
+                     "error": "worker did not stop; marked orphaned", "orphaned": True},
+        ))
+
+        def _finished(fut, task_id=task.id) -> None:
+            if not fut.cancelled():
+                fut.exception()
+            self._orphans.discard(task_id)
+            self._set_state(task_id, TaskState.CANCELLED)
+            self._cleanup_adapter(adapter)
+
+        future.add_done_callback(_finished)
+        return False
 
     async def execute_group(self, group: ParallelTaskGroup) -> GroupResult:
         """Run parallel tasks concurrently. One failure does not cancel siblings."""

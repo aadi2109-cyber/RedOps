@@ -5,6 +5,8 @@ import subprocess
 from abc import ABC, abstractmethod
 from typing import Any
 
+from redops.core.supervision import CancelToken, run_command
+
 
 class ScopeViolationError(Exception):
     pass
@@ -19,6 +21,25 @@ class ToolAdapter(ABC):
     # them a ScopedHttpClient bound to the engagement's scope before execute().
     uses_http_client: bool = False
     http_client = None
+    # Set by ExecutionEngine for each run: the flag (and deadline) that tells this
+    # adapter to stop. Long-running work must poll it or use run_command()/http().
+    cancel_token: CancelToken | None = None
+
+    def run_command(self, command: list[str], *, timeout: float | None = None) -> subprocess.CompletedProcess:
+        """Run an external tool so it is terminated and reaped on timeout/cancel.
+
+        Use this instead of subprocess.run for any engagement tool: a plain
+        subprocess.run cannot be stopped from outside.
+        """
+        return run_command(
+            command, cancel=self.cancel_token,
+            timeout=timeout if timeout is not None else self.timeout_seconds,
+        )
+
+    def check_cancelled(self) -> None:
+        """Cooperative checkpoint for loops in native Python adapters."""
+        if self.cancel_token is not None:
+            self.cancel_token.raise_if_stopped()
 
     def http(self):
         """The scope-checked HTTP client for this run. Fails closed if none was attached."""

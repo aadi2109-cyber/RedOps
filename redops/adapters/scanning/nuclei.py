@@ -42,7 +42,7 @@ class NucleiAdapter(ToolAdapter):
             "-silent",
             "-no-interactsh",
         ]
-        return subprocess.run(command, capture_output=True, text=True, timeout=self.timeout_seconds, check=False)
+        return self.run_command(command)
 
     def capture_stdout(self, proc: subprocess.CompletedProcess) -> str:
         if self._output_path and self._output_path.exists():

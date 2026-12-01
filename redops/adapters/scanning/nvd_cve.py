@@ -35,6 +35,7 @@ class NvdCveAdapter(ToolAdapter):
         services: list[dict] = options.get("services", [])
         self._findings_raw = []
         for svc in services:
+            self.check_cancelled()
             keyword = f"{svc.get('service', '')} {svc.get('version', '')}".strip()
             if not keyword:
                 continue

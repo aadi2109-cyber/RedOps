@@ -30,7 +30,7 @@ class DnsxAdapter(ToolAdapter):
             command = ["dnsx", "-l", str(input_file), "-resp", "-a", "-cname", "-silent"]
         else:
             command = ["dnsx", "-d", target, "-resp", "-a", "-silent"]
-        return subprocess.run(command, capture_output=True, text=True, timeout=self.timeout_seconds, check=False)
+        return self.run_command(command)
 
     def capture_stdout(self, proc: subprocess.CompletedProcess) -> str:
         return proc.stdout or ""
