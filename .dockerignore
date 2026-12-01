@@ -1,0 +1,21 @@
+# Keep local state, runtime data and scan output out of the build context.
+.git/
+.redops-venv/
+.redops-venv-linux/
+venv/
+__pycache__/
+*.pyc
+*.sqlite3
+*.sqlite3-*
+*.db
+*.jsonl
+*.log
+*:Zone.Identifier
+data/
+report_*.json
+*-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*.json
+.env
+.claude/
+.scratch/
+agent_context_files/
+test_reports/

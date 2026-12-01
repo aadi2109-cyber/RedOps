@@ -13,3 +13,8 @@ report_*.json
 .claude/
 agent_context_files/
 test_reports/
+*.sqlite3-*
+*.db
+# Scan/scope exports and Windows download metadata
+*-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*.json
+*:Zone.Identifier
