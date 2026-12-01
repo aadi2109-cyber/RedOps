@@ -127,6 +127,9 @@ class ScopeGate:
         except ValueError:
             pass
         parsed = urlparse(target if "://" in target else f"//{target}", scheme="target")
+        if "://" in target and parsed.scheme not in ("http", "https"):
+            raise ScopeViolation(
+                f"Target {target!r} has an unsupported scheme {parsed.scheme!r}; use http:// or https:// (or a bare host).")
         try:
             explicit = parsed.port
         except ValueError:
