@@ -72,6 +72,7 @@ def run_engagement(
         goal=goal_obj,
         target=target,
     )
+    orchestrator.budget.set_engagement(engagement_id)
     engagement = Engagement(
         name=target,
         scope=asdict(scope_definition),
@@ -124,6 +125,8 @@ def run_engagement(
         "health": orchestrator.execution_engine.audit_health(),
         "verification": operator_log.verify().to_dict(),
     }
+
+    summary["budget"] = orchestrator.budget.status(engagement_id)
 
     if write_report:
         try:

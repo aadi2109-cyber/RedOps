@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -34,6 +34,20 @@ class PlannerConfig(BaseModel):
 class CostTrackerConfig(BaseModel):
     warn_at_usd: float = 3.00
     halt_at_usd: float = 5.00
+    # Charged per 1k tokens for a cloud model with no known price (conservative).
+    unknown_model_usd_per_1k: float = 0.015
+    # Non-zero to count local inference (e.g. GPU time) against the budget.
+    local_usd_per_1k: float = 0.0
+    # Extra prices: {"provider:model": [in_per_1k, out_per_1k]}.
+    model_prices: dict[str, list[float]] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _check_limits(self):
+        if not self.halt_at_usd > 0:
+            raise ValueError("cost_tracker.halt_at_usd must be greater than 0")
+        if not 0 <= self.warn_at_usd <= self.halt_at_usd:
+            raise ValueError("cost_tracker.warn_at_usd must be between 0 and halt_at_usd")
+        return self
 
 
 class Settings(BaseSettings):

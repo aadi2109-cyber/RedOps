@@ -42,9 +42,14 @@ _COST_PER_1K = {
 
 
 class LLMRouter:
-    def __init__(self, settings, event_bus=None) -> None:
+    def __init__(self, settings, event_bus=None, budget=None) -> None:
         self.settings = settings
         self._event_bus = event_bus
+        self.budget = budget  # BudgetService; every provider handed out is wrapped by it
+
+    def budget_halted(self) -> bool:
+        """True once the engagement's hard LLM spend limit has been reached."""
+        return bool(self.budget is not None and self.budget.halted())
 
     def route(self, request: RoutingRequest) -> RoutingDecision:
         decision = self._decide(request)
@@ -112,10 +117,15 @@ class LLMRouter:
         return round(rate * tokens / 1000, 6)
 
     def get_provider(self, route: str):
-        """
-        Returns a provider instance based on the route.
-        This is a shim for the DecisionEngine to get a Cloud/Local provider.
-        """
+        """Provider for ``route``, wrapped so every call is budget-checked and accounted."""
+        provider, billable = self._build_provider(route)
+        if self.budget is None:
+            return provider
+        from redops.core.budget import BudgetedProvider
+        return BudgetedProvider(provider, self.budget, billable, route)
+
+    def _build_provider(self, route: str):
+        """Returns (provider, billable). Only genuine cloud providers are billable."""
         from redops.llm.anthropic_provider import AnthropicProvider
         from redops.llm.ollama_provider import OllamaProvider
         from redops.llm.nvidia_provider import NvidiaProvider
@@ -126,25 +136,25 @@ class LLMRouter:
             # Laya (System 1): always the local Ollama instance, never cloud-routed.
             return OllayaProvider(
                 base_url=getattr(self.settings, "ollama_base_url", "http://localhost:11434"),
-            )
+            ), False
 
         if route == "CLOUD":
             provider_name = getattr(self.settings, "cloud_provider", "ollama")
             if provider_name == "anthropic":
-                return AnthropicProvider(getattr(self.settings, "anthropic_api_key", None))
+                return AnthropicProvider(getattr(self.settings, "anthropic_api_key", None)), True
             if provider_name == "nvidia":
-                return NvidiaProvider(getattr(self.settings, "nvidia_api_key", None))
+                return NvidiaProvider(getattr(self.settings, "nvidia_api_key", None)), True
             if provider_name == "openrouter":
                 return OpenRouterProvider(
                     api_key=getattr(self.settings, "openrouter_api_key", None),
                     base_url=getattr(self.settings, "openrouter_base_url", "https://openrouter.ai/api/v1"),
-                )
+                ), True
             if provider_name == "ollama":
                 return OllamaProvider(
                     base_url=getattr(self.settings, "ollama_cloud_base_url", "https://ollama.com"),
                     api_key=getattr(self.settings, "ollama_api_key", None),
-                )
+                ), True
             # Log warning if cloud_provider is set to something we don't have a dedicated cloud class for
             logger.warning("cloud_provider '%s' not recognized, falling back to local provider", provider_name)
 
-        return OllamaProvider(base_url=getattr(self.settings, "ollama_base_url", "http://localhost:11434"))
+        return OllamaProvider(base_url=getattr(self.settings, "ollama_base_url", "http://localhost:11434")), False

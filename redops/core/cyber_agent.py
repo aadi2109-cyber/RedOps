@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 
 from redops.core.capability_registry import TOOL_ALIASES as _TOOL_ALIASES
 from redops.core.task_contract import LoopGuard, TaskContractError, validate_llm_options
+from redops.core.budget import BudgetExceeded
 from redops.llm.base import CompletionOptions, LLMTransportError
 
 logger = logging.getLogger(__name__)
@@ -137,6 +138,9 @@ class CyberAgent:
         """True if LLM is configured and reachable for cloud calls."""
         if not self._router:
             return False
+        # Budget exhausted: no cloud calls will be allowed, so use the graph path.
+        if getattr(self._router, "budget_halted", lambda: False)() is True:
+            return False
         try:
             from redops.core.llm_router import RoutingRequest
             req = RoutingRequest(
@@ -177,13 +181,20 @@ class CyberAgent:
         all_findings: list = []
         consecutive_failures = 0
         successful_runs = 0  # tools that actually ran (success or zero_results)
+        budget_stop = False
         guard = LoopGuard(max_iterations=_MAX_ITERATIONS, max_tool_calls=_MAX_TOOL_CALLS)
 
         for iteration in range(_MAX_ITERATIONS):
             ctx = self._memory.get_planning_context(max_tokens=2000, engagement_id=engagement_id)
             ctx_text = getattr(ctx, "text", str(ctx))
 
-            choice = self._llm_pick_tool(goal_description, obj_desc, done_when, ctx_text)
+            try:
+                choice = self._llm_pick_tool(goal_description, obj_desc, done_when, ctx_text)
+            except BudgetExceeded as exc:
+                report.summary = f"stopped: LLM budget exhausted ({exc.reason})"
+                logger.error("[CyberAgent] %s: %s", obj_id, report.summary)
+                budget_stop = True
+                break
             if choice is None:
                 consecutive_failures += 1
                 logger.warning(
@@ -276,9 +287,12 @@ class CyberAgent:
         report.findings_count = len(all_findings)
         if report.status == "failed" and successful_runs > 0:
             report.status = "completed"  # Tools ran successfully but LLM didn't say done
+            stop_note = report.summary if budget_stop else ""
             report.summary = f"Ran {len(report.tool_calls)} tools, {report.findings_count} findings"
             if guard.stop_reason:
                 report.summary += f" (stopped: {guard.stop_reason})"
+            if stop_note:
+                report.summary += f" ({stop_note})"
         elif report.status == "failed" and not report.summary:
             report.summary = (
                 f"No successful tool runs ({len(report.tool_calls)} attempted: "
@@ -385,6 +399,8 @@ class CyberAgent:
             except LLMTransportError as exc:
                 result = self._fallback_to_local(exc, prompt, options)
             return self._parse_choice(result.text)
+        except BudgetExceeded:
+            raise  # not a transient failure: run_objective stops the objective
         except LLMTransportError as exc:
             logger.warning("[CyberAgent] LLM unreachable (%s), no choice this iteration: %s", exc.kind, exc)
             return None
