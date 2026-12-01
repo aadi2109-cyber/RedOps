@@ -18,3 +18,5 @@ test_reports/
 # Scan/scope exports and Windows download metadata
 *-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*.json
 *:Zone.Identifier
+*.sqlite3.pre-restore-*
+*.sqlite3.restoring

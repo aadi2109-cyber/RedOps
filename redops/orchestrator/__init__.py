@@ -63,9 +63,8 @@ class RedOpsOrchestrator:
         self._audit       = audit_logger
 
         self.event_bus    = EventBus.get_instance()
-        self.memory_manager = MemoryManager(
-            db_path=getattr(getattr(settings, "memory", None), "sqlite_path", ":memory:")
-        )
+        from redops.persistence import KERNEL, store_path
+        self.memory_manager = MemoryManager(db_path=store_path(settings, KERNEL))
         self.plugin_registry = PluginRegistry.get_instance()
 
         # Trigger adapter self-registration first (they default to installed=True)
@@ -402,4 +401,5 @@ class RedOpsOrchestrator:
 
     def shutdown(self) -> None:
         self.budget.close()
+        self.memory_manager.close()
         EventBus.reset()

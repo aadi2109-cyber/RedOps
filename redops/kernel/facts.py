@@ -142,6 +142,12 @@ class FactStore:
         self._operational: list[Observation] = []
         self._phase_summaries: dict[str, str] = {}
 
+    def close(self) -> None:
+        try:
+            self._conn.close()
+        except sqlite3.Error:
+            pass
+
     @property
     def connection(self) -> sqlite3.Connection:
         """The shared connection: evidence and replay tables live in the same database."""

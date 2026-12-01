@@ -1,6 +1,6 @@
 # 07 — Define a consistent persistence strategy and schema migrations
 
-Status: open
+Status: claimed
 Agent: Data & Audit Agent
 Priority: P1
 Type: task
@@ -34,3 +34,10 @@ Coordinate evidence/cost schemas with Tickets 05 and 06.
 
 
 ## Comments
+
+### Progress (claude)
+- `redops/persistence.py`: store paths, numbered migrations per store (`schema_migrations`), `init_stores` at startup, integrity check, backup/restore; CLI `db-status`, `db-backup`, `db-restore`.
+- Decision recorded in `docs/persistence.md`: two SQLite stores (engagement, kernel) plus the JSONL ledger; no consolidation. Transaction boundaries documented as ordered per-call commits, no cross-store transaction.
+- Components now resolve paths through `store_path`; `FactStore.close()`, orchestrator shutdown closes it.
+- Tests `tests/test_persistence.py` (clean install, legacy upgrade, rollback, restart, backup/restore, no stray databases, CLI).
+- Not done: RelationStore/WorkflowStore not wired into runtime; `memory.knowledge_db_path` left declared but unused; no cross-store transaction; ledger backup is a documented manual copy.

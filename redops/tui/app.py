@@ -44,7 +44,8 @@ def _load_engagements() -> list[tuple]:
 
 def _load_findings(engagement_id: str) -> list[dict]:
     from redops.core.memory_manager import MemoryManager
-    mm = MemoryManager(db_path=getattr(getattr(_settings(), "memory", None), "sqlite_path", ":memory:"))
+    from redops.persistence import KERNEL, store_path
+    mm = MemoryManager(db_path=store_path(_settings(), KERNEL))
     return mm.get_findings(engagement_id=engagement_id)
 
 

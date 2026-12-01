@@ -130,8 +130,8 @@ class BudgetService:
             local_usd_per_1k=num(getattr(ct, "local_usd_per_1k", None), 0.0),
             model_prices=tuple(prices),
         )
-        path = getattr(settings, "database_path", None)
-        return cls(CostTracker(path if isinstance(path, str) and path else ":memory:"), policy, event_bus)
+        from redops.persistence import ENGAGEMENT, store_path
+        return cls(CostTracker(store_path(settings, ENGAGEMENT)), policy, event_bus)
 
     def set_engagement(self, engagement_id: str) -> None:
         self._engagement = engagement_id
