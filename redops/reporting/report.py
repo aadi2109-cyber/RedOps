@@ -44,6 +44,16 @@ class EngagementReport:
     # A scan is only fully covered when none of these is partial/failed/timed out.
     coverage: list[dict[str, Any]] = field(default_factory=list)
 
+    # Audit ledger health and hash-chain verification at report time.
+    audit: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def audit_ok(self) -> bool:
+        if not self.audit:
+            return True
+        return (self.audit.get("health", {}).get("state") != "degraded"
+                and self.audit.get("verification", {}).get("ok", True))
+
     @property
     def incomplete_coverage(self) -> list[dict[str, Any]]:
         return [c for c in self.coverage if not c.get("result", {}).get("complete", True)]
@@ -51,7 +61,8 @@ class EngagementReport:
 
 class ReportBuilder:
     def build(self, engagement, findings: list, tool_inventory: dict[str, bool] | None = None,
-              coverage: list[dict[str, Any]] | None = None) -> EngagementReport:
+              coverage: list[dict[str, Any]] | None = None,
+              audit: dict[str, Any] | None = None) -> EngagementReport:
         report_findings = []
         for f in findings:
             report_findings.append(ReportFinding(
@@ -103,6 +114,7 @@ class ReportBuilder:
             finding_counts_by_type=by_type,
             critical_findings=critical,
             coverage=list(coverage or []),
+            audit=dict(audit or {}),
         )
 
 
@@ -124,8 +136,10 @@ class JsonReporter:
                 "critical_count": len(report.critical_findings),
                 "coverage_complete": not report.incomplete_coverage,
                 "incomplete_runs": len(report.incomplete_coverage),
+                "audit_ok": report.audit_ok,
             },
             "coverage": report.coverage,
+            "audit": report.audit,
             "tool_inventory": report.tool_inventory,
             "findings": [
                 {
@@ -171,6 +185,21 @@ class MarkdownReporter:
             if count:
                 emoji = self._SEV_EMOJI.get(sev, "")
                 lines.append(f"| {emoji} {sev.capitalize()} | {count} |")
+
+        if report.audit:
+            health = report.audit.get("health", {})
+            ver = report.audit.get("verification", {})
+            lines += ["", "## Audit", ""]
+            if not report.audit_ok:
+                lines += ["**Audit trail is degraded or failed verification: do not treat this "
+                          "engagement as fully audited.**", ""]
+            lines += [f"- Ledger health: {health.get('state', 'unknown')} "
+                      f"({health.get('failed_writes', 0)} failed writes, {health.get('buffered', 0)} buffered, "
+                      f"{health.get('dropped', 0)} dropped)",
+                      f"- Hash chain: {'verified' if ver.get('ok') else 'FAILED'} "
+                      f"({ver.get('records', 0)} records, {len(ver.get('errors', []))} errors)"]
+            for e in ver.get("errors", [])[:10]:
+                lines.append(f"  - line {e.get('line')}: {e.get('kind')}: {e.get('message')}")
 
         if report.coverage:
             lines += ["", "## Coverage", ""]

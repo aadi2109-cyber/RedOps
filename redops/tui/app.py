@@ -196,9 +196,17 @@ class EngagementsScreen(Screen):
                     str(e.payload.get("reason", "")), o),
             )
             incomplete = summary.get("incomplete_runs") or []
+            audit = summary.get("audit", {})
+            audit_bad = (audit.get("health", {}).get("state") == "degraded"
+                         or not audit.get("verification", {}).get("ok", True))
+            note = []
+            if incomplete:
+                note.append(f"incomplete coverage: {len(incomplete)} run(s)")
+            if audit_bad:
+                note.append("AUDIT DEGRADED")
+            incomplete = incomplete or audit_bad
             _ACTIVE[engagement_id]["status"] = (
-                f"{summary['status']} (incomplete coverage: {len(incomplete)} run(s))" if incomplete
-                else summary["status"]
+                f"{summary['status']} ({'; '.join(note)})" if note else summary["status"]
             )
             self.app.call_from_thread(
                 self.notify, f"{engagement_id}: {_ACTIVE[engagement_id]['status']}",

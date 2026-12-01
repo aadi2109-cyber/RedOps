@@ -1,6 +1,6 @@
 # 08 — Make audit-ledger integrity and failure behavior explicit
 
-Status: open
+Status: claimed
 Agent: Data & Audit Agent
 Priority: P1
 Type: task
@@ -32,3 +32,4 @@ Coordinate event schema with Tickets 06 and 10.
 
 
 ## Comments
+- 2026-12-01: Implemented in `redops/kernel/ledger.py` (seq + hash chain, `.head` sidecar, file-locked writes, bounded buffer, health, `verify_ledger`) and `redops/kernel/redaction.py` (recursive). `ExecutionEngine` writes `operation_started` first and fails closed (`audit_blocked`) for privileged phases when the ledger is down; other tasks continue with audit `degraded`. Surfaced via events, run summary, CLI/TUI, report and `verify-ledger`. Docs: `docs/audit-ledger.md`. Decision to review: which operations fail closed (default exploitation/post_exploitation + runbook gates). Not done: operator *approvals* are not yet recorded by the engine (they go through the state machine's ledger calls); recording them per engagement/task is ticket 10. Left open for review.

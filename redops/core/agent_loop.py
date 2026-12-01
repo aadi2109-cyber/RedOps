@@ -120,7 +120,7 @@ class AgentLoop:
                     # run produced usable results but is not "done".
                     if r.status == "success" and task and task.phase not in phases_completed:
                         phases_completed.append(task.phase)
-                elif r.status in ("tool_error", "timeout", "parse_error"):
+                elif r.status in ("tool_error", "timeout", "parse_error", "audit_blocked"):
                     self._consecutive_failures += 1
 
             # Failure escalation

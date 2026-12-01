@@ -119,6 +119,12 @@ def run_engagement(
         for c in incomplete
     ]
 
+    # Audit state, so a degraded or tampered trail is never reported as a clean run.
+    summary["audit"] = {
+        "health": orchestrator.execution_engine.audit_health(),
+        "verification": operator_log.verify().to_dict(),
+    }
+
     if write_report:
         try:
             from redops.reporting.report import JsonReporter, ReportBuilder
@@ -127,6 +133,7 @@ def run_engagement(
             report_obj = ReportBuilder().build(
                 engagement, all_findings, tool_inv,
                 coverage=orchestrator.execution_engine.coverage(engagement_id),
+                audit=summary["audit"],
             )
             report_path = Path(scope_path).parent / f"report_{engagement_id}.json"
             JsonReporter().write(report_obj, report_path)
