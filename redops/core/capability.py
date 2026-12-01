@@ -19,3 +19,8 @@ class Capability:
     parallelisable:       bool       # can run concurrently with siblings
     idempotent:           bool       # safe to re-run
     estimated_duration_s: int
+    # Port the capability's adapters connect to when a task names none. Policy
+    # resolves it before authorization so an omitted port cannot bypass a
+    # non-empty allowed_ports list. None = the capability has no single port
+    # (port scans, DNS, passive lookups).
+    default_port:         int | None = None

@@ -9,6 +9,7 @@ from redops.core.capability_registry import get_capability
 from redops.core.events import (
     Event,
     FINDING_CREATED,
+    HTTP_REQUEST_AUTHORIZED,
     GATE_REQUIRED,
     OPTION_SANITIZED,
     PARALLEL_GROUP_COMPLETE,
@@ -25,6 +26,7 @@ from redops.core.events import (
 )
 from redops.core.opsec import get_policy
 from redops.core.policy import PolicyDecision, PolicyEngine
+from redops.core.scope_aware_http import ScopedHttpClient
 from redops.core.scope_gate import ScopeViolation
 
 
@@ -160,6 +162,41 @@ class ExecutionEngine:
         ))
         return result
 
+    def _attach_http_client(self, adapter):
+        """Give HTTP-speaking adapters a client that re-checks scope on every request."""
+        if not getattr(adapter, "uses_http_client", False):
+            return None
+        client = ScopedHttpClient(self._scope_gate)
+        adapter.http_client = client
+        return client
+
+    def _publish_http_decisions(self, client, task, engagement_id: str, op_id: str) -> None:
+        """Publish the client's per-request allow/reject decisions from the loop thread.
+
+        URLs are already redacted (no userinfo, no query values) by the client.
+        """
+        for d in client.drain_decisions():
+            if d["decision"] == "rejected":
+                self._publish(Event(
+                    type=SCOPE_REJECTED, engagement_id=engagement_id,
+                    publisher="scope_aware_http",
+                    payload={"task_id": task.id, "target": d["url"], "method": d["method"],
+                             "reason": d.get("reason", "")},
+                ))
+                self._ledger_emit(
+                    "http_request_rejected", operation_id=op_id, engagement_id=engagement_id,
+                    capability=task.capability, method=d["method"], url=d["url"],
+                    reason=d.get("reason", ""),
+                )
+            else:
+                self._publish(Event(
+                    type=HTTP_REQUEST_AUTHORIZED, engagement_id=engagement_id,
+                    publisher="scope_aware_http",
+                    payload={"task_id": task.id, "url": d["url"], "method": d["method"],
+                             "host": d.get("host"), "port": d.get("port"),
+                             "address": d.get("address")},
+                ))
+
     def _ledger_emit(self, event: str, operation_id: str | None = None, **fields) -> None:
         if self._ledger is not None:
             try:
@@ -265,6 +302,7 @@ class ExecutionEngine:
         op_id = self._ledger.new_operation_id() if self._ledger is not None else uuid4().hex
         exec_target = self._exec_target(task.target)
         fact_ids: list = []
+        http_client = self._attach_http_client(adapter)
         try:
             adapter.prepare()
             self._publish(Event(
@@ -342,6 +380,8 @@ class ExecutionEngine:
                 adapter.cleanup()
             except Exception:
                 pass
+            if http_client is not None:
+                self._publish_http_decisions(http_client, task, engagement_id, op_id)
 
         # One immutable audit record per tool run, plus a provenance link from
         # the produced facts back to the operation that generated them.

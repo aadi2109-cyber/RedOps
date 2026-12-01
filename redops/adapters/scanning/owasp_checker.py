@@ -2,9 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
-import urllib.error
 import urllib.parse
-import urllib.request
 
 from redops.adapters.base import ToolAdapter
 from redops.core.plugin_registry import PluginRegistry, ToolMetadata
@@ -40,16 +38,24 @@ _SECURITY_HEADERS = {
 }
 
 
+class _HttpStatusError(Exception):
+    def __init__(self, status: int) -> None:
+        super().__init__(f"HTTP {status}")
+        self.status = status
+
+
 class OwaspCheckerAdapter(ToolAdapter):
     """
     Active OWASP Top 10 probe runner. Sends harmless detection payloads
     to discover injection, header, and config vulnerabilities.
-    No binary required — pure urllib.
+    No binary required: every request goes through the engagement's
+    ScopedHttpClient, which re-checks scope per request and per redirect.
     """
 
     name = "owasp_checker"
     phase = "vuln_analysis"
     requires_network = True
+    uses_http_client = True
     timeout_seconds = 120
 
     def __init__(self) -> None:
@@ -120,13 +126,10 @@ class OwaspCheckerAdapter(ToolAdapter):
 
     def _check_headers(self, url: str) -> None:
         try:
-            with urllib.request.urlopen(
-                urllib.request.Request(url, headers={"User-Agent": "redops/1.0"}),
-                timeout=8,
-            ) as resp:
-                headers = {k.lower(): v for k, v in resp.headers.items()}
+            resp = self._fetch(url, timeout=8)
         except Exception:
             return
+        headers = resp.headers
 
         for header, (owasp, desc, severity, cvss) in _SECURITY_HEADERS.items():
             if header.lower() not in headers:
@@ -157,22 +160,21 @@ class OwaspCheckerAdapter(ToolAdapter):
         for path in _SENSITIVE_PATHS:
             url = self._base_url + path
             try:
-                req = urllib.request.Request(url, headers={"User-Agent": "redops/1.0"})
-                with urllib.request.urlopen(req, timeout=5) as resp:
-                    if resp.status == 200:
-                        body_snippet = resp.read(256).decode(errors="replace")
-                        # Confirm it's not a generic 200 error page
-                        if path == "/.git/HEAD" and "ref:" not in body_snippet:
-                            continue
-                        self._vulns.append({
-                            "check": "sensitive_path_exposed",
-                            "owasp": "A05",
-                            "url": url,
-                            "severity": "high" if path in ("/.env", "/.git/HEAD", "/wp-config.php") else "medium",
-                            "cvss_score": 7.5 if path in ("/.env", "/.git/HEAD") else 5.3,
-                            "description": f"Sensitive path accessible: {path}",
-                            "evidence": f"HTTP 200 on {url}",
-                        })
+                resp = self._fetch(url, timeout=5, max_body_bytes=256)
+                if resp.status == 200:
+                    body_snippet = resp.text()
+                    # Confirm it's not a generic 200 error page
+                    if path == "/.git/HEAD" and "ref:" not in body_snippet:
+                        continue
+                    self._vulns.append({
+                        "check": "sensitive_path_exposed",
+                        "owasp": "A05",
+                        "url": url,
+                        "severity": "high" if path in ("/.env", "/.git/HEAD", "/wp-config.php") else "medium",
+                        "cvss_score": 7.5 if path in ("/.env", "/.git/HEAD") else 5.3,
+                        "description": f"Sensitive path accessible: {path}",
+                        "evidence": f"HTTP 200 on {url}",
+                    })
             except Exception:
                 continue
 
@@ -225,15 +227,10 @@ class OwaspCheckerAdapter(ToolAdapter):
             if param.lower() not in redirect_params:
                 continue
             try:
-                req = self._build_request(url, {param: payload}, method)
-                # Don't follow redirects — check Location header
-                opener = urllib.request.build_opener(urllib.request.HTTPRedirectHandler())
-                opener.addheaders = [("User-Agent", "redops/1.0")]
-                try:
-                    with opener.open(req, timeout=5) as resp:
-                        location = resp.headers.get("Location", "")
-                except urllib.error.HTTPError as e:
-                    location = e.headers.get("Location", "")
+                # Don't follow the redirect (its target is deliberately out of
+                # scope); just read where the server tries to send us.
+                resp = self._send(url, {param: payload}, method, timeout=5, follow_redirects=False)
+                location = resp.header("location")
                 if "evil.redops.test" in location:
                     self._vulns.append({
                         "check": "open_redirect",
@@ -250,13 +247,9 @@ class OwaspCheckerAdapter(ToolAdapter):
 
     def _check_cors(self, url: str) -> None:
         try:
-            req = urllib.request.Request(
-                url,
-                headers={"User-Agent": "redops/1.0", "Origin": "https://evil.redops.test"},
-            )
-            with urllib.request.urlopen(req, timeout=5) as resp:
-                acao = resp.headers.get("Access-Control-Allow-Origin", "")
-                acac = resp.headers.get("Access-Control-Allow-Credentials", "")
+            resp = self._fetch(url, timeout=5, headers={"Origin": "https://evil.redops.test"})
+            acao = resp.header("access-control-allow-origin")
+            acac = resp.header("access-control-allow-credentials")
             if acao == "*" or "evil.redops.test" in acao:
                 self._vulns.append({
                     "check": "cors_misconfiguration",
@@ -272,10 +265,8 @@ class OwaspCheckerAdapter(ToolAdapter):
 
     def _check_http_methods(self, url: str) -> None:
         try:
-            req = urllib.request.Request(url, method="OPTIONS",
-                                         headers={"User-Agent": "redops/1.0"})
-            with urllib.request.urlopen(req, timeout=5) as resp:
-                allow = resp.headers.get("Allow", "")
+            resp = self._fetch(url, timeout=5, method="OPTIONS")
+            allow = resp.header("allow")
             dangerous = [m for m in ("PUT", "DELETE", "TRACE", "CONNECT") if m in allow]
             if dangerous:
                 self._vulns.append({
@@ -292,25 +283,46 @@ class OwaspCheckerAdapter(ToolAdapter):
 
     # ── helpers ──────────────────────────────────────────────────────────────
 
-    def _send_probe(self, url: str, params: dict, method: str) -> tuple[str, str]:
-        req = self._build_request(url, params, method)
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            return resp.read(32768).decode(errors="replace"), resp.url
+    def _fetch(self, url: str, *, timeout: float, method: str = "GET", headers: dict | None = None,
+               max_body_bytes: int = 32768):
+        """Send a scope-checked request, following in-scope redirects.
 
-    def _build_request(self, url: str, params: dict, method: str) -> urllib.request.Request:
+        Raises on 4xx/5xx like urllib.urlopen did, so callers keep treating
+        error pages as "no signal".
+        """
+        resp = self.http().request(
+            method, url, headers=headers, timeout=timeout,
+            follow_redirects=True, max_body_bytes=max_body_bytes,
+        )
+        if resp.status >= 400:
+            raise _HttpStatusError(resp.status)
+        return resp
+
+    def _send(self, url: str, params: dict, method: str, *, timeout: float, follow_redirects: bool):
         if method == "POST":
-            data = urllib.parse.urlencode(params).encode()
-            return urllib.request.Request(
-                url, data=data, method="POST",
-                headers={"User-Agent": "redops/1.0",
-                         "Content-Type": "application/x-www-form-urlencoded"},
+            return self.http().request(
+                "POST", url, body=urllib.parse.urlencode(params).encode(),
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+                timeout=timeout, follow_redirects=follow_redirects, max_body_bytes=32768,
             )
+        return self.http().request(
+            "GET", self._with_query(url, params),
+            timeout=timeout, follow_redirects=follow_redirects, max_body_bytes=32768,
+        )
+
+    def _send_probe(self, url: str, params: dict, method: str) -> tuple[str, str]:
+        resp = self._send(url, params, method, timeout=8, follow_redirects=True)
+        if resp.status >= 400:
+            raise _HttpStatusError(resp.status)
+        return resp.text(), resp.url
+
+    @staticmethod
+    def _with_query(url: str, params: dict) -> str:
         parsed = urllib.parse.urlparse(url)
         existing = urllib.parse.parse_qs(parsed.query)
         existing.update({k: [v] for k, v in params.items()})
         new_qs = urllib.parse.urlencode(existing, doseq=True)
-        new_url = parsed._replace(query=new_qs).geturl()
-        return urllib.request.Request(new_url, headers={"User-Agent": "redops/1.0"})
+        return parsed._replace(query=new_qs).geturl()
 
     # ── ToolAdapter lifecycle ─────────────────────────────────────────────────
 
