@@ -133,6 +133,14 @@ def start(
         for run in summary.get("incomplete_runs", []):
             log_line("WARN", f"Incomplete coverage: {run['capability']} via {run['tool']} "
                              f"= {run['outcome']} ({run['failed']}/{run['attempted']} operations failed)")
+        audit = summary.get("audit", {})
+        if audit.get("health", {}).get("state") == "degraded":
+            h = audit["health"]
+            log_line("WARN", f"AUDIT DEGRADED: {h['failed_writes']} failed ledger writes, "
+                             f"{h['buffered']} records unwritten, last error: {h['last_error']}")
+        if audit.get("verification") and not audit["verification"]["ok"]:
+            log_line("WARN", f"AUDIT LEDGER FAILED VERIFICATION: "
+                             f"{len(audit['verification']['errors'])} problem(s); run `verify-ledger`")
         if summary.get("report"):
             log_line("INFO", f"Report: {summary['report']}")
         elif summary.get("report_error"):
@@ -143,6 +151,23 @@ def start(
     except Exception as exc:
         log_line("ERROR", str(exc))
         raise typer.Exit(code=1) from exc
+
+
+@app.command()
+def verify_ledger(
+    path: Path = typer.Argument(None, help="Ledger file (default: the configured operator log)"),
+) -> None:
+    """Check an audit ledger's sequence numbers and hash chain. Exit code 1 if it fails."""
+    from redops.kernel.ledger import verify_ledger as _verify
+
+    target = path or Path(get_settings().operator_log_path)
+    report = _verify(target)
+    log_line("INFO", f"{target}: {report.records} chained records, {report.legacy_lines} legacy lines")
+    for e in report.errors:
+        log_line("FAIL", f"line {e['line']}: {e['kind']}: {e['message']}")
+    if not report.ok:
+        raise typer.Exit(code=1)
+    log_line("OK", "ledger verified" + ("" if report.head_checked else " (no head file: tail truncation not checkable)"))
 
 
 @app.command()

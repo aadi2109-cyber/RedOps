@@ -14,6 +14,8 @@ from redops.core.capability_registry import get_capability
 from redops.core.events import (
     Event,
     FINDING_CREATED,
+    AUDIT_DEGRADED,
+    AUDIT_RECOVERED,
     HTTP_REQUEST_AUTHORIZED,
     GATE_REQUIRED,
     OPTION_SANITIZED,
@@ -30,9 +32,11 @@ from redops.core.events import (
     CAPABILITY_UNAVAILABLE,
 )
 from redops.core.opsec import get_policy
-from redops.core.policy import PolicyDecision, PolicyEngine
+from redops.core.policy import GATED_PHASES, PolicyDecision, PolicyEngine
 from redops.core.scope_aware_http import ScopedHttpClient
 from redops.core.scope_gate import ScopeViolation
+from redops.kernel.ledger import AuditUnavailable
+from redops.kernel.redaction import redact
 from redops.core.supervision import (
     AdapterCancelled, AdapterTimeout, CancelToken, TaskState,
 )
@@ -50,14 +54,11 @@ class InvalidFinding(ValueError):
 # errors are all transient (network, tool exit) gets a second attempt.
 RETRYABLE     = {"tool_error", "parse_error"}
 NON_RETRYABLE = {
-    "partial",
+    "partial", "audit_blocked",
     "scope_blocked", "timeout", "cancelled", "zero_results", "opsec_blocked",
     "prereq_blocked", "gate_blocked", "runbook_excluded", "phase_excluded",
     "capability_unavailable",
 }
-
-# Option keys whose values must never be written verbatim to the audit ledger.
-_REDACT_KEYS = ("api_key", "apikey", "token", "password", "secret", "authorization")
 
 
 @dataclass
@@ -115,6 +116,7 @@ class ExecutionEngine:
         self, scope_gate, plugin_registry, event_bus, runbook=None,
         memory_manager=None, gatekeeper=None, policy=None, ledger=None,
         stop_grace: float = 10.0, retry_delay: float = 5.0,
+        audit_fail_closed_phases=None,
     ) -> None:
         self._scope_gate = scope_gate
         self._registry   = plugin_registry
@@ -131,6 +133,17 @@ class ExecutionEngine:
         self._orphans: set[str] = set()
         self._closed = False
         self._coverage: dict[str, list[dict]] = {}
+        # Audit policy. With a ledger configured, a task in one of these phases
+        # (plus any phase the runbook gates) does not start unless its
+        # `operation_started` record was durably written first: privileged work
+        # is never unaudited. Other tasks continue when the ledger is down, but
+        # the engine reports audit as degraded (events, audit_health(), report).
+        # With no ledger at all, audit is "disabled" and nothing is enforced.
+        self._audit_fail_closed = frozenset(
+            audit_fail_closed_phases if audit_fail_closed_phases is not None else GATED_PHASES
+        )
+        if ledger is not None and hasattr(ledger, "set_health_listener"):
+            ledger.set_health_listener(self._on_audit_health)
         # The single Policy Enforcement Point. Both the Planner (graph-walk) and
         # CyberAgent (LLM tool-calling) paths reach subprocesses only through here.
         self._policy = policy or PolicyEngine(
@@ -287,6 +300,7 @@ class ExecutionEngine:
             payload={"task_id": task.id, "status": result.status,
                      "finding_count": len(result.findings),
                      "outcome": result.outcome.value if result.outcome else None,
+                     "audit_degraded": self.audit_degraded(),
                      "complete": result.result.complete if result.result else None,
                      "attempted": result.result.attempted if result.result else None,
                      "failed": result.result.failed if result.result else None},
@@ -328,21 +342,48 @@ class ExecutionEngine:
                              "address": d.get("address")},
                 ))
 
-    def _ledger_emit(self, event: str, operation_id: str | None = None, **fields) -> None:
-        if self._ledger is not None:
-            try:
-                self._ledger.emit(event, operation_id=operation_id, **fields)
-            except Exception:
-                pass  # audit logging must never break execution
+    def _ledger_emit(self, event: str, operation_id: str | None = None, **fields) -> bool:
+        """Write an audit record. True if it is durably in the ledger (or audit is
+        disabled); False if the ledger is unavailable. A failure is never
+        swallowed: it flips audit health to degraded, which is surfaced to
+        operators, and callers that need the record check the return value."""
+        if self._ledger is None:
+            return True
+        try:
+            self._ledger.emit(event, operation_id=operation_id, **fields)
+        except AuditUnavailable as exc:
+            logger.error("Audit record %r was not written: %s", event, exc)
+            return False
+        return True
+
+    def audit_health(self) -> dict:
+        """Audit state for operators: ok | degraded | disabled, plus counters."""
+        if self._ledger is None:
+            return {"state": "disabled", "failed_writes": 0, "buffered": 0, "dropped": 0,
+                    "last_error": "", "degraded_since": "", "last_seq": 0, "warnings": []}
+        return self._ledger.health().to_dict()
+
+    def audit_degraded(self) -> bool:
+        return self.audit_health()["state"] == "degraded"
+
+    def _on_audit_health(self, health) -> None:
+        self._publish(Event(
+            type=AUDIT_DEGRADED if health.state == "degraded" else AUDIT_RECOVERED,
+            engagement_id="", publisher="audit_ledger", payload=health.to_dict(),
+        ))
+
+    def _audit_required(self, task) -> bool:
+        """True if this task must not run unless its start was durably audited."""
+        try:
+            phase = get_capability(task.capability).phase
+        except KeyError:
+            return True  # unknown capability: be conservative
+        return phase in self._audit_fail_closed | set(getattr(self._runbook, "gates", None) or [])
 
     @staticmethod
     def _redact(options) -> dict:
-        if not isinstance(options, dict):
-            return {}
-        out = {}
-        for k, v in options.items():
-            out[k] = "[redacted]" if any(s in str(k).lower() for s in _REDACT_KEYS) else v
-        return out
+        """Options as written to the audit trail: secrets removed at any depth."""
+        return redact(options) if isinstance(options, dict) else {}
 
     def _publish_option_notes(self, task, engagement_id: str, notes: list) -> None:
         if notes:
@@ -433,6 +474,22 @@ class ExecutionEngine:
         op_id = self._ledger.new_operation_id() if self._ledger is not None else uuid4().hex
         exec_target = self._exec_target(task.target)
         fact_ids: list = []
+        required = self._audit_required(task)
+        started = self._ledger_emit(
+            "operation_started", op_id, engagement_id=engagement_id, task_id=task.id,
+            capability=task.capability, tool=getattr(adapter, "name", ""), target=exec_target,
+            options=self._redact(task.options), rationale=getattr(task, "rationale", ""),
+            audit_required=required,
+        )
+        if required and not started:
+            reason = (f"{task.capability} is a privileged operation and the audit ledger is "
+                      "unavailable; refusing to run it unaudited")
+            self._publish(Event(
+                type=POLICY_BLOCKED, engagement_id=engagement_id, publisher="execution_engine",
+                payload={"task_id": task.id, "capability": task.capability,
+                         "code": "audit_blocked", "reason": reason},
+            ))
+            return TaskResult(task_id=task.id, status="audit_blocked", error=reason)
         http_client = self._attach_http_client(adapter)
         # One token per run: the engine sets it on timeout/cancel/shutdown, the
         # adapter, its subprocesses and its HTTP client observe it.
