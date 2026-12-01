@@ -40,9 +40,10 @@ def log_line(level: str, message: str) -> None:
 
 
 def init_schema() -> None:
+    from redops.persistence import ENGAGEMENT, init_stores, store_path
     settings = get_settings()
-    initialize_database(settings.database_path)
-    database.create_tables([EngagementRecord, FindingRecord, PhaseExecutionRecord], safe=True)
+    init_stores(settings)  # migrate both stores before anything opens them
+    initialize_database(store_path(settings, ENGAGEMENT))
 
 
 def load_scope(path: Path) -> ScopeDefinition:
@@ -167,6 +168,60 @@ def start(
 
 
 @app.command()
+def db_status() -> None:
+    """Show each data store's path, schema version and integrity. Exit code 1 on a problem."""
+    from redops import persistence
+
+    settings = get_settings()
+    bad = False
+    for name, info in persistence.status(settings).items():
+        if not info["exists"]:
+            log_line("INFO", f"{name}: {info['path']} (not created yet; latest schema v{info['latest_version']})")
+            continue
+        state = "ok" if not info["integrity"] and info["schema_version"] == info["latest_version"] else "ATTENTION"
+        log_line("INFO" if state == "ok" else "WARN",
+                 f"{name}: {info['path']} schema v{info['schema_version']}/v{info['latest_version']} {state}")
+        for problem in info["integrity"]:
+            log_line("FAIL", f"{name}: {problem}")
+        bad = bad or bool(info["integrity"]) or info["schema_version"] > info["latest_version"]
+    if bad:
+        raise typer.Exit(code=1)
+
+
+@app.command()
+def db_backup(dest: Path = typer.Argument(..., help="Directory to write the backup into")) -> None:
+    """Back up every data store (consistent copy, integrity-checked, with a manifest)."""
+    from redops import persistence
+
+    try:
+        manifest = persistence.backup_all(get_settings(), dest)
+    except persistence.PersistenceError as exc:
+        log_line("FAIL", str(exc))
+        raise typer.Exit(code=1) from exc
+    for name, info in manifest["stores"].items():
+        log_line("OK" if "file" in info else "INFO", f"{name}: {info.get('file') or info.get('skipped')}")
+
+
+@app.command()
+def db_restore(
+    store: str = typer.Argument(..., help="engagement or kernel"),
+    backup: Path = typer.Argument(..., exists=True, dir_okay=False, help="Backup file from db-backup"),
+    replace: bool = typer.Option(False, "--replace", help="Replace an existing database (it is kept aside)"),
+) -> None:
+    """Restore one store from a backup. Stop RedOps first."""
+    from redops import persistence
+
+    try:
+        info = persistence.restore_store(get_settings(), store, backup, replace=replace)
+    except persistence.PersistenceError as exc:
+        log_line("FAIL", str(exc))
+        raise typer.Exit(code=1) from exc
+    log_line("OK", f"restored {store} to {info['restored_to']} (schema v{info['schema_version']})")
+    if info["kept_previous"]:
+        log_line("INFO", f"previous database kept at {info['kept_previous']}")
+
+
+@app.command()
 def verify_ledger(
     path: Path = typer.Argument(None, help="Ledger file (default: the configured operator log)"),
 ) -> None:
@@ -287,7 +342,8 @@ def report(
         from redops.config import get_settings as _gs
 
         settings = _gs()
-        memory = MemoryManager(settings.memory.sqlite_path)
+        from redops.persistence import KERNEL, store_path
+        memory = MemoryManager(store_path(settings, KERNEL))
         findings = memory.get_findings(engagement_id=engagement_id)
 
         # Build a minimal engagement stub from DB

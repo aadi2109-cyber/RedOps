@@ -27,9 +27,10 @@ GateHandler = Callable[[Event, RedOpsOrchestrator], None]
 
 
 def init_schema() -> None:
+    from redops.persistence import ENGAGEMENT, init_stores, store_path
     settings = get_settings()
-    initialize_database(settings.database_path)
-    database.create_tables([EngagementRecord, FindingRecord, PhaseExecutionRecord], safe=True)
+    init_stores(settings)  # migrate both stores before anything opens them
+    initialize_database(store_path(settings, ENGAGEMENT))
 
 
 def run_engagement(
