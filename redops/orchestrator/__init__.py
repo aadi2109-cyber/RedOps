@@ -227,7 +227,7 @@ class RedOpsOrchestrator:
                 payload={"objective_id": obj.id, "description": obj.description},
             ))
 
-    def advance_objective(self, engagement_id: str, status: str = "COMPLETE") -> bool:
+    def advance_objective(self, engagement_id: str, status: str = "COMPLETE", reason: str = "") -> bool:
         """Move to next objective. Returns False if no more objectives.
 
         `status` is the terminal status recorded for the current objective
@@ -241,7 +241,7 @@ class RedOpsOrchestrator:
                 type=OBJECTIVE_COMPLETED,
                 engagement_id=engagement_id,
                 publisher="orchestrator",
-                payload={"objective_id": obj.id, "status": status},
+                payload={"objective_id": obj.id, "status": status, "reason": reason},
             ))
         next_idx = self._active_objective_idx + 1
         if next_idx >= len(self.objectives):

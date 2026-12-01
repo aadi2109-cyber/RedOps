@@ -111,9 +111,13 @@ def describe_event(event) -> tuple[str, str, str]:
     if t in (E.LLM_ROUTED, E.LLM_COMPLETED):
         return "AGENT", "info", f"{p.get('model') or p.get('route') or 'llm'} {'call done' if t == E.LLM_COMPLETED else 'routed'}"
     if t in (E.OBJECTIVE_STARTED, E.OBJECTIVE_COMPLETED, E.OBJECTIVE_FAILED):
-        verb = {E.OBJECTIVE_STARTED: "started", E.OBJECTIVE_COMPLETED: "completed", E.OBJECTIVE_FAILED: "failed"}[t]
-        return "OBJECTIVE", "error" if t == E.OBJECTIVE_FAILED else "info", \
-            f"{p.get('objective_id') or p.get('title') or p.get('name') or '?'} {verb}"
+        name = p.get("objective_id") or p.get("title") or p.get("name") or "?"
+        failed = t == E.OBJECTIVE_FAILED or str(p.get("status", "")).upper() == "FAILED"
+        if failed:
+            why = f": {p['reason']}" if p.get("reason") else ""
+            return "OBJECTIVE", "error", f"{name} FAILED{why}"
+        verb = "started" if t == E.OBJECTIVE_STARTED else "completed"
+        return "OBJECTIVE", "info", f"{name} {verb}"
     if t == E.INVESTIGATION_COMPLETED:
         return "INVEST", "info", f"playbook {p.get('playbook', '?')} -> {p.get('new_status', '?')}"
     if t in (E.GOAL_ACHIEVED, E.GOAL_UNACHIEVED):
