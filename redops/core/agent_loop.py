@@ -186,6 +186,7 @@ class AgentLoop:
         all_findings: list = []
         failed_objectives: list[str] = []
         last_obj = None
+        baseline_done = False
 
         # Objectives run to completion even after a goal match: findings must still be
         # investigated. The goal status is kept and reported at the end.
@@ -211,6 +212,18 @@ class AgentLoop:
                     },
                 ))
                 break
+
+            if not baseline_done:
+                # Scan first: the LLM is only consulted once real port data exists. The scan is
+                # an ordinary task (scope-checked, gated, audited). If it cannot run, the reason
+                # is logged and the LLM proceeds without port data. It runs after the objective
+                # gate check above, so a gated first objective still waits for its gate.
+                baseline_done = True
+                problem = await self._cyber_agent.run_baseline_scan(
+                    engagement, engagement_id, target_type_str, obj,
+                )
+                if problem:
+                    _log.warning("[CyberAgent] Continuing without baseline port scan (%s)", problem)
 
             _log.info("[CyberAgent] Starting objective: %s", obj_desc)
             report = await self._cyber_agent.run_objective(

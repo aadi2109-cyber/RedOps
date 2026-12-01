@@ -98,6 +98,7 @@ AVAILABLE TOOLS:
 
 INSTRUCTIONS:
 - Choose the single best tool to run next toward the objective.
+- A deterministic port scan runs BEFORE you are asked anything. Its results are in KNOWN FACTS: plan only from those open ports and services, and never guess ports.
 - Do NOT repeat a tool that already ran (shown in CAPABILITY RUNS as COMPLETED).
 - If the objective is clearly achieved based on known facts, return done=true.
 - If no more tools can help, return done=true.
@@ -156,6 +157,32 @@ class CyberAgent:
             return decision.route == "CLOUD"
         except Exception:
             return False
+
+    async def run_baseline_scan(self, engagement, engagement_id: str, target_type: str, objective=None) -> str:
+        """Run the deterministic port scan before the LLM is consulted.
+
+        Goes through the same ExecutionEngine path as every other task (scope, OPSEC,
+        gates, ledger). No LLM call is made here. Returns "" when it produced usable
+        results, otherwise a short human-readable reason (skipped / blocked / failed).
+        """
+        from redops.core.capability_registry import get_capability
+
+        capability = get_capability("port_scan")
+        why_not = self._planner.permits(capability, target_type)
+        if why_not:
+            logger.info("[CyberAgent] Baseline port scan skipped: %s", why_not)
+            return f"skipped: {why_not}"
+        result = await self._execute_capability("port_scan", {}, engagement, target_type, objective, engagement_id)
+        if result.status in USABLE_STATUSES:
+            n = len(result.findings)
+            self._memory.update_phase_summary(
+                "port_scan", f"port_scan: {n} open ports" if n else "port_scan: ran, no open ports",
+            )
+            logger.info("[CyberAgent] Baseline port scan: %s (%d findings)", result.status, len(result.findings))
+            return ""
+        reason = result.error or result.status
+        logger.warning("[CyberAgent] Baseline port scan did not complete: %s", reason)
+        return f"{result.status}: {reason}"
 
     async def run_objective(
         self,

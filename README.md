@@ -7,7 +7,7 @@ Only use it against systems you are explicitly authorized to test.
 ## Requirements
 
 - Python **3.12 or 3.13** (CI runs both).
-- For real scans, the external tools you intend to use on `PATH` (`nmap`, `sqlmap`, `ffuf`). Adapters report a capability as unavailable when its tool is missing; tests do not need them.
+- For real scans, the external tools you intend to use on `PATH` (`nmap`, `sqlmap`, `ffuf`; optionally `rustscan`, which is then preferred for the first port scan). Adapters report a capability as unavailable when its tool is missing; tests do not need them.
 - Optional: a local Ollama server or a cloud LLM key (see Configuration).
 
 ## Install
