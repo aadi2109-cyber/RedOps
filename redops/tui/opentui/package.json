@@ -1,0 +1,22 @@
+{
+  "name": "redops-tui",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "description": "RedOps operator TUI (OpenTUI front end for the Python runtime)",
+  "scripts": {
+    "start": "bun run src/index.ts",
+    "test": "bun test",
+    "typecheck": "bunx tsc --noEmit"
+  },
+  "dependencies": {
+    "@opentui/core": "0.9.12"
+  },
+  "devDependencies": {
+    "@types/bun": "1.3.4",
+    "typescript": "5.9.3"
+  },
+  "engines": {
+    "bun": ">=1.3.14"
+  }
+}

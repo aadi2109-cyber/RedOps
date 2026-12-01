@@ -1,0 +1,68 @@
+# Operator TUI (OpenTUI)
+
+`redops tui` (or `python -m redops.tui`) opens the operator TUI. The screens are written in
+TypeScript on [OpenTUI](https://opentui.com) and run on Bun; everything that decides or
+records something stays in the Python runtime.
+
+```
+OpenTUI front end (redops/tui/opentui, Bun)  <-- JSON lines on stdin/stdout -->  redops/tui/bridge.py (Python)
+                                                                                    |  run_engagement, build_preflight,
+                                                                                    |  EngagementState, GateQueue, verdict,
+                                                                                    |  ledger verification
+```
+
+## Requirements
+
+* Bun >= 1.3.14 on `PATH`.
+* One-time: `cd redops/tui/opentui && bun install --frozen-lockfile`.
+
+`redops tui` says which of these is missing instead of starting a broken screen. It runs from
+your current directory, so relative scope files and data paths behave as they do for `redops start`.
+
+## Pages (keys 1-4)
+
+| Key | Page | What it shows |
+|---|---|---|
+| 1 | **Cockpit** | tiles (tasks, kill chain progress, findings, audit), kill chain pipeline per phase, pending gates with `y` approve / `n` decline, steer box (`ctrl+s`), findings by priority, investigations and operator log, `c` cancels the run |
+| 2 | **Stream** | scope file, phase queue, live colour-tagged event stream (`SCOPE:PASS/DENY`, `EXEC`, `TASK`, `GATE:*`, `AUDIT`, `STEER`...), `p` pauses, `ctrl+s` steers |
+| 3 | **Scope** | engagements table (`enter` opens one), new-engagement form (`n`), parsed scope file preview (`v`), `p` builds the plan |
+| 4 | **Audit** | ledger verification result, audit writer health, approval records |
+
+Starting a run always goes through the **plan modal**: the preflight plan (scope, hosts and ports,
+phases, active/passive, gates, LLM budget, audit policy, digest) is shown before anything is sent.
+`y` confirms exactly that plan, `esc` cancels and nothing runs. If the target is out of scope the
+modal cannot be confirmed.
+
+The design reference also sketched Surface, Paths and Runbooks sections. They have no data behind
+them yet and are not built.
+
+## What stays in Python (unchanged from the CLI)
+
+* The plan and its sha256 digest (`preflight.py`). The bridge only starts a run for a digest it issued, only once, and
+  an active plan needs `confirmed: true`. `run_engagement` recomputes the plan and refuses a stale confirmation.
+* Scope: an out-of-scope target is refused by the bridge and again by the runtime.
+* Gate decisions: `y`/`n` call the orchestrator's `approve_gate` / `decline_gate`, which write the `ApprovalRecord`
+  and the ledger entry. The actor is `operator(tui)`.
+* Verdict: `operator_view.verdict` decides `complete` or `INCOMPLETE`. The TUI shows `INCOMPLETE: <reasons>`,
+  `RUN FAILED`, `AUDIT DEGRADED`, `LLM BUDGET HALTED` and `CANCEL REQUESTED` banners, labels a phase with partial,
+  failed or blocked tasks `PARTIAL (n issues)` rather than `DONE`, and the footer shows `ledger: verified` only when the
+  chain verifies and the writer is healthy (`ledger: DEGRADED` / `FAILED verification` otherwise).
+* Steering sends the same `OperatorGuided` event as `redops guide`.
+
+## Bridge protocol
+
+One JSON object per line. Requests `{"id", "method", "params"}`, responses `{"id", "result"}` or `{"id", "error"}`, and
+unprompted pushes `{"push": "ready" | "run_started" | "gate" | "run_finished", "data"}`. Methods: `hello`, `engagements`,
+`runbooks`, `scope_preview`, `plan`, `start`, `snapshot`, `stream`, `decide`, `cancel`, `steer`, `audit`, `shutdown`.
+stdout is reserved for the protocol; anything else that prints goes to stderr, which the front end shows if the bridge dies.
+
+A run lives in the bridge process: closing the TUI cancels it (`operator (tui closed)`). Past engagements can be browsed,
+but gates, cancel and steering only work for a run started in the same session.
+
+## Tests
+
+* `tests/test_tui_bridge.py`, `tests/test_tui_bridge_e2e.py`, `tests/test_tui_launcher.py`, `tests/test_tui_state.py`
+  (pytest; the e2e one drives the real runtime through the bridge against the offline fixture site).
+* `cd redops/tui/opentui && bun test` (view model, headless render of every page with OpenTUI's test renderer, plan modal
+  and key handling against a fake bridge). `REDOPS_PYTHON=$(which python3) bun test` also runs the TypeScript client
+  against the real Python bridge. `bunx tsc --noEmit` type-checks.

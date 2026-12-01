@@ -40,7 +40,7 @@ PROHIBITED_NAMES = (
 # ...except the documented template.
 PROHIBITED_EXCEPTIONS = frozenset({".env.example"})
 PROHIBITED_DIRS = ("__pycache__", ".git", ".claude", ".scratch", "data", "test_reports",
-                   "agent_context_files", ".redops-venv", ".redops-venv-linux", "venv", ".venv")
+                   "agent_context_files", "node_modules", ".redops-venv", ".redops-venv-linux", "venv", ".venv")
 
 
 def is_prohibited(path: str) -> bool:

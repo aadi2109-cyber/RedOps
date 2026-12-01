@@ -41,6 +41,31 @@ jobs:
       - name: Unit and integration tests
         run: python -m pytest tests -q
 
+  tui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: constraints.txt
+      - run: pip install -c constraints.txt -e ".[dev]"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.4"
+      - name: Install the TUI packages (lockfile only)
+        working-directory: redops/tui/opentui
+        run: bun install --frozen-lockfile
+      - name: Type check
+        working-directory: redops/tui/opentui
+        run: bunx tsc --noEmit
+      - name: TUI tests (view model, headless pages, real Python bridge)
+        working-directory: redops/tui/opentui
+        env:
+          REDOPS_PYTHON: python
+        run: bun test
+
   package:
     runs-on: ubuntu-latest
     steps:

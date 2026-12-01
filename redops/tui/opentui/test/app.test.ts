@@ -1,0 +1,223 @@
+import { afterEach, expect, test } from "bun:test"
+import { createTestRenderer } from "@opentui/core/testing"
+import { App } from "../src/app"
+import { auditOk, baseBridge, planInfo, snapshot, type FakeBridge } from "./fake"
+
+let cleanup: Array<() => Promise<void> | void> = []
+afterEach(async () => {
+  for (const c of cleanup.reverse()) await c()
+  cleanup = []
+})
+
+async function boot(bridge: FakeBridge, width = 150, height = 45) {
+  const t = await createTestRenderer({ width, height })
+  const app = new App(t.renderer, bridge)
+  app.onQuit = () => {}
+  await app.start()
+  cleanup.push(async () => {
+    app.quit()
+    await t.dispose()
+  })
+  const settle = async () => {
+    await new Promise((r) => setTimeout(r, 30))
+    await t.renderOnce()
+  }
+  const frame = async () => {
+    await settle()
+    return t.captureCharFrame()
+  }
+  const key = async (name: string, mods: { ctrl?: boolean } = {}) => {
+    if (name === "return") t.mockInput.pressEnter()
+    else if (name === "escape") t.mockInput.pressEscape()
+    else if (name === "tab") t.mockInput.pressTab()
+    else t.mockInput.pressKey(name, mods)
+    await settle()
+  }
+  const type = async (text: string) => {
+    await t.mockInput.typeText(text)
+    await settle()
+  }
+  return { app, t, frame, key, type, settle }
+}
+
+test("Scope page lists engagements and Enter opens one in the Cockpit", async () => {
+  const b = baseBridge()
+  const { app, frame, key } = await boot(b)
+  let f = await frame()
+  expect(f).toContain("Scope & Engagements")
+  expect(f).toContain("eng-1")
+  expect(f).toContain("eng-0")
+  await key("return")
+  f = await frame()
+  expect(app.current).toBe("cockpit")
+  expect(app.engagementId).toBe("eng-1")
+  expect(f).toContain("Operator Cockpit")
+  expect(f).toContain("JWT alg:none admin bypass")
+  expect(b.called("snapshot").at(-1)!.params.engagement_id).toBe("eng-1")
+})
+
+test("new run: the plan is shown, Esc starts nothing, y confirms exactly that plan", async () => {
+  const b = baseBridge()
+  b.handlers.plan = () => planInfo()
+  b.handlers.start = () => ({ engagement_id: "eng-new" })
+  const { app, frame, key, type } = await boot(b)
+  await key("n")
+  await type("http://app.test")
+  await key("tab")
+  await type("scope.yaml")
+  await key("return") // validates the scope and moves on to runbook
+  expect(b.called("scope_preview").length).toBeGreaterThan(0)
+  await key("return") // runbook -> goal
+  await key("return") // goal -> plan
+  expect(b.called("plan")[0].params).toEqual({ target: "http://app.test", scope: "scope.yaml", runbook: "full-pentest", goal: "" })
+  let f = await frame()
+  expect(f).toContain("nothing has been sent yet")
+  expect(f).toContain("Explicit confirmation required")
+
+  await key("escape")
+  f = await frame()
+  expect(f).toContain("Not started; nothing was run")
+  expect(b.called("start")).toHaveLength(0)
+
+  await app.openPlan({ target: "http://app.test", scope: "scope.yaml", runbook: "full-pentest", goal: "" })
+  await key("y")
+  expect(b.called("start")).toHaveLength(1)
+  expect(b.called("start")[0].params).toEqual({ digest: "abcdef0123456789", confirmed: true })
+  expect(app.engagementId).toBe("eng-new")
+  expect(app.current).toBe("cockpit")
+})
+
+test("an out-of-scope plan cannot be confirmed", async () => {
+  const b = baseBridge()
+  b.handlers.plan = () => planInfo({ target_in_scope: false, plan: { target_rejection: "evil.test not allowed" } })
+  b.handlers.start = () => ({ engagement_id: "x" })
+  const { app, frame, key } = await boot(b)
+  await app.openPlan({ target: "evil.test", scope: "s.yaml", runbook: "full-pentest", goal: "" })
+  let f = await frame()
+  expect(f).toContain("TARGET OUT OF SCOPE")
+  await key("y")
+  expect(b.called("start")).toHaveLength(0)
+  await key("escape")
+  expect(app.modal === null).toBe(true)
+})
+
+test("a refused start (bridge error) is shown and nothing runs", async () => {
+  const b = baseBridge()
+  b.handlers.plan = () => planInfo()
+  b.handlers.start = () => {
+    throw new Error("ValueError: an engagement is already running")
+  }
+  const { app, frame, key } = await boot(b)
+  await app.openPlan({ target: "t", scope: "s", runbook: "full-pentest", goal: "" })
+  await key("y")
+  const f = await frame()
+  expect(f).toContain("Not started: ValueError: an engagement is already running")
+  expect(app.modal === null).toBe(true)
+})
+
+test("Cockpit: pending gate is answered with y/n, steer and cancel go to the bridge", async () => {
+  const b = baseBridge()
+  b.handlers.snapshot = () => snapshot({ gates: [{ phase: "exploitation", reason: "Approve unsigned JWT replay" }] })
+  b.handlers.decide = (p) => ({ phase: p.phase })
+  b.handlers.steer = () => ({ sent: true })
+  b.handlers.cancel = () => ({ cancel_requested: true })
+  const { app, frame, key, type } = await boot(b)
+  app.select("eng-1")
+  app.navigate("cockpit")
+  let f = await frame()
+  expect(f).toContain("GATE PENDING")
+  expect(f).toContain("Approve unsigned JWT replay")
+  await key("y")
+  expect(b.called("decide")[0].params).toEqual({ engagement_id: "eng-1", phase: "exploitation", approve: true })
+  await key("n")
+  expect(b.called("decide")[1].params.approve).toBe(false)
+
+  await key("s", { ctrl: true })
+  await type("prioritize graphql")
+  await key("return")
+  expect(b.called("steer")[0].params).toEqual({ engagement_id: "eng-1", instruction: "prioritize graphql" })
+
+  await key("c")
+  expect(b.called("cancel")).toHaveLength(1)
+})
+
+test("Cockpit never shows a partial/degraded run as complete", async () => {
+  const b = baseBridge()
+  b.handlers.snapshot = () =>
+    snapshot({
+      live: true, status: "complete", outcome: "INCOMPLETE", reasons: ["port_scan via nmap = partial (2/5 operations failed)"],
+      phases: [{ phase: "scanning", state: "DONE", tasks: 2, incomplete: true, problems: 1, started_at: "", finished_at: "" }],
+      audit: { state: "degraded", detail: "disk full" },
+    })
+  b.handlers.audit = () => ({ ...auditOk, health: { state: "degraded", detail: "disk full" } })
+  const { app, frame } = await boot(b)
+  app.select("eng-1")
+  app.navigate("cockpit")
+  const f = await frame()
+  expect(f).toContain("INCOMPLETE: port_scan via nmap = partial")
+  expect(f).toContain("AUDIT DEGRADED: disk full")
+  expect(f).toContain("PARTIAL (1 issue)")
+  expect(f).toContain("ledger: DEGRADED")
+  expect(f).not.toContain("complete: nothing partial")
+})
+
+test("Stream page shows tagged events and p pauses it", async () => {
+  const b = baseBridge()
+  let n = 0
+  b.handlers.stream = () => {
+    n++
+    return {
+      live: true, seq: n,
+      events: [{ seq: n, at: "2026-12-01T03:40:44+00:00", tag: n === 1 ? "SCOPE:DENY" : "EXEC", level: n === 1 ? "error" : "info", text: n === 1 ? "Blocked 172.20.0.99:22" : "POST /graphql" }],
+    }
+  }
+  const { app, frame, key, settle } = await boot(b)
+  app.select("eng-1")
+  app.navigate("stream")
+  let f = await frame()
+  expect(f).toContain("[SCOPE:DENY]")
+  expect(f).toContain("Blocked 172.20.0.99:22")
+  expect(f).toContain("following")
+  await key("p")
+  f = await frame()
+  expect(f).toContain("PAUSED")
+  const before = b.called("stream").length
+  await app.pages.stream.refresh()
+  await settle()
+  expect(b.called("stream").length).toBe(before) // paused: no new events fetched
+})
+
+test("Audit page shows verification failure and approval records", async () => {
+  const b = baseBridge()
+  b.handlers.audit = () => ({
+    ...auditOk,
+    verification: { ok: false, records: 4, legacy_lines: 0, errors: [{ seq: 3, problem: "hash mismatch" }], head_checked: true },
+    approvals: [{ phase: "exploitation", decision: "approved", actor: "operator(tui)", at: "2026-12-01T03:41:52+00:00", capabilities: ["sql_injection"] }],
+  })
+  const { app, frame } = await boot(b)
+  app.select("eng-1")
+  app.navigate("audit")
+  const f = await frame()
+  expect(f).toContain("ledger: FAILED verification (1)")
+  expect(f).toContain("hash mismatch")
+  expect(f).toContain("operator(tui)")
+  expect(f).toContain("APPROVED")
+})
+
+test("a dead bridge is reported, not hidden", async () => {
+  const b = baseBridge()
+  const { app, frame } = await boot(b)
+  for (const h of b.exits) h("bridge exited with code 1\nModuleNotFoundError: peewee")
+  const f = await frame()
+  expect(f).toContain("BRIDGE DOWN: bridge exited with code 1")
+  expect(app.current).toBe("scope")
+})
+
+test("global keys do not fire while typing in an input", async () => {
+  const b = baseBridge()
+  const { app, key, type } = await boot(b)
+  await key("n")
+  await type("q3")
+  expect(app.current).toBe("scope")
+  expect(app.pages.scope.inputs.target.value).toBe("q3")
+})

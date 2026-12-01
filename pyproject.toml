@@ -17,7 +17,6 @@ dependencies = [
     "typer>=0.12",
     "anthropic>=0.40",
     "requests>=2.31",
-    "textual>=0.58",
 ]
 
 [project.optional-dependencies]
@@ -37,7 +36,13 @@ redops = "redops.main:app"
 include = ["redops*"]
 
 [tool.setuptools.package-data]
-redops = ["prompts/**/*.yaml"]
+redops = [
+    "prompts/**/*.yaml",
+    "tui/opentui/package.json",
+    "tui/opentui/bun.lock",
+    "tui/opentui/tsconfig.json",
+    "tui/opentui/src/**/*.ts",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -79,7 +84,6 @@ module = [
     "redops.orchestrator.state_machine",
     "redops.persistence",
     "redops.reporting.report",
-    "redops.runtime",
-    "redops.tui.app"
+    "redops.runtime"
 ]
 ignore_errors = true

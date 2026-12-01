@@ -1,0 +1,555 @@
+"""JSON-lines bridge between the OpenTUI front end and the RedOps runtime.
+
+The front end (``redops/tui/opentui``, TypeScript on Bun) starts this module as a child
+process and talks to it over stdin/stdout, one JSON object per line:
+
+  request   {"id": 1, "method": "plan", "params": {...}}
+  response  {"id": 1, "result": {...}}  or  {"id": 1, "error": "message"}
+  push      {"push": "run_finished", "data": {...}}   (no id; sent unprompted)
+
+Everything that matters for safety stays here, in the same code the CLI uses:
+the plan and its digest (``preflight``), the scope check, operator approval of gates
+(``GateQueue`` -> orchestrator, which records an ApprovalRecord and ledger entry),
+cancellation, and the complete/INCOMPLETE verdict. The front end only renders what
+this module returns and forwards the operator's keys; it cannot start a run without a
+plan digest this bridge issued, and cannot start one whose target is out of scope.
+
+stdout is reserved for the protocol. Anything else that writes to stdout (tools,
+libraries, ``print``) is redirected to stderr, which the front end captures.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import threading
+import traceback
+from collections import deque
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+from uuid import uuid4
+
+from redops.tui.state import GateQueue, finding_rows, investigation_rows, status_lines, task_rows
+
+PROTOCOL_VERSION = 1
+ACTOR = "operator(tui)"
+STREAM_LIMIT = 2000
+
+Writer = Callable[[dict], None]
+
+
+def _settings():
+    from redops.config import get_settings
+    return get_settings()
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+# ── event stream ────────────────────────────────────────────────────────────
+
+def describe_event(event) -> tuple[str, str, str]:
+    """(tag, level, text) for one event-bus event, as shown on the Stream page.
+
+    level is one of ok | info | warn | error | gate | operator and drives the colour.
+    Unknown event types are shown with their raw type, never dropped.
+    """
+    from redops.core import events as E
+    from redops.operator_view import classify
+
+    p = event.payload or {}
+    t = event.type
+    if t == E.SCOPE_REJECTED:
+        return "SCOPE:DENY", "error", f"Blocked {p.get('target') or p.get('url') or '?'}: {p.get('reason', '')}".strip()
+    if t == E.HTTP_REQUEST_AUTHORIZED:
+        return "SCOPE:PASS", "ok", f"{p.get('method', '')} {p.get('url') or p.get('target') or ''} validated against scope".strip()
+    if t == E.POLICY_BLOCKED:
+        return "POLICY", "warn", f"{p.get('capability', '?')} blocked: {p.get('reason', '')}"
+    if t in (E.TASK_STARTED, E.TOOL_STARTED):
+        return "EXEC", "info", f"{p.get('capability') or p.get('tool') or '?'} -> {p.get('target', '')}".strip()
+    if t in (E.TASK_COMPLETED, E.TASK_FAILED):
+        label, kind = classify(str(p.get("status") or ("zero_results" if t == E.TASK_COMPLETED else "tool_error")))
+        extra = ""
+        if kind == "partial" and p.get("attempted"):
+            extra = f" ({p.get('failed')}/{p.get('attempted')} operations failed)"
+        elif kind == "ok":
+            extra = f" · findings={p.get('finding_count', 0)}"
+        elif p.get("reason"):
+            extra = f" - {str(p['reason'])[:120]}"
+        return "TASK", "ok" if kind == "ok" else ("warn" if kind in ("partial", "blocked") else "error"), \
+            f"{p.get('capability', '?')}: {label}{extra}"
+    if t in (E.TOOL_COMPLETED, E.TOOL_FAILED):
+        return "TOOL", "info" if t == E.TOOL_COMPLETED else "error", f"{p.get('tool', '?')} {'done' if t == E.TOOL_COMPLETED else 'failed'}"
+    if t == E.FINDING_CREATED:
+        f = p.get("finding", p)
+        return "FIND", "warn", f"{str(f.get('severity', 'info')).upper()} {f.get('title', '?')} · {f.get('state', 'observed')}"
+    if t == E.FINDING_STATE_CHANGED:
+        return "FIND", "info", f"{p.get('finding_id', '?')} -> {p.get('new_state') or p.get('state', '?')}"
+    if t == E.GATE_REQUIRED:
+        return "GATE:PENDING", "gate", f"{p.get('phase', '?')} awaiting approval: {p.get('reason', '')}".strip()
+    if t == E.OPERATOR_APPROVED:
+        return "GATE:APPROVED", "operator", f"{p.get('phase', '?')} approved by {p.get('actor', 'operator')}"
+    if t == E.OPERATOR_DECLINED:
+        return "GATE:DECLINED", "operator", f"{p.get('phase', '?')} declined by {p.get('actor', 'operator')}"
+    if t == E.OPERATOR_GUIDED:
+        return "STEER", "operator", f"Operator directive: {p.get('instruction', '')}"
+    if t == E.OPERATOR_PIVOTED:
+        return "STEER", "operator", f"Operator pivot: {p.get('instruction', '')}"
+    if t == E.OPERATOR_ABORTED:
+        return "CANCEL", "error", f"Cancel requested: {p.get('reason', 'operator')}"
+    if t == E.AUDIT_DEGRADED:
+        return "AUDIT", "error", f"AUDIT DEGRADED: {p.get('last_error') or p.get('what') or 'writes failing'}"
+    if t == E.AUDIT_RECOVERED:
+        return "AUDIT", "ok", "audit recovered"
+    if t == E.BUDGET_WARNING:
+        return "BUDGET", "warn", f"LLM budget warning: ${float(p.get('spent_usd') or 0):.4f} spent"
+    if t == E.BUDGET_HALTED:
+        return "BUDGET", "error", f"LLM BUDGET HALTED: {p.get('reason') or p.get('halt_reason', '')}"
+    if t in (E.LLM_ROUTED, E.LLM_COMPLETED):
+        return "AGENT", "info", f"{p.get('model') or p.get('route') or 'llm'} {'call done' if t == E.LLM_COMPLETED else 'routed'}"
+    if t in (E.OBJECTIVE_STARTED, E.OBJECTIVE_COMPLETED, E.OBJECTIVE_FAILED):
+        verb = {E.OBJECTIVE_STARTED: "started", E.OBJECTIVE_COMPLETED: "completed", E.OBJECTIVE_FAILED: "failed"}[t]
+        return "OBJECTIVE", "error" if t == E.OBJECTIVE_FAILED else "info", \
+            f"{p.get('objective_id') or p.get('title') or p.get('name') or '?'} {verb}"
+    if t == E.INVESTIGATION_COMPLETED:
+        return "INVEST", "info", f"playbook {p.get('playbook', '?')} -> {p.get('new_status', '?')}"
+    if t in (E.GOAL_ACHIEVED, E.GOAL_UNACHIEVED):
+        return "GOAL", "ok" if t == E.GOAL_ACHIEVED else "warn", "goal achieved" if t == E.GOAL_ACHIEVED else "goal not achieved"
+    if t == E.CAPABILITY_UNAVAILABLE:
+        return "EXEC", "warn", f"{p.get('capability', '?')} unavailable: no tool installed"
+    return t.upper(), "info", json.dumps(p, default=str)[:160]
+
+
+# ── kill chain ──────────────────────────────────────────────────────────────
+
+def phase_rows(phases: list[str], tasks: list[dict], pending_gates: list[dict], approvals: list[dict],
+               finished: bool = False) -> list[dict]:
+    """Kill-chain rows for the Cockpit, derived from task states (the runtime does not
+    publish phase events). state: QUEUED | RUNNING | GATE | DONE | DECLINED | SKIPPED
+    (no task ran in the phase although a later phase, or the whole run, finished), and
+    ``incomplete`` is True when any task in the phase was partial, failed, timed out,
+    cancelled or blocked, so a phase is never shown as cleanly done when it was not."""
+    from redops.core.capability_registry import CAPABILITY_REGISTRY
+
+    by_phase: dict[str, list[dict]] = {p: [] for p in phases}
+    for t in tasks:
+        cap = CAPABILITY_REGISTRY.get(t.get("capability") or "")
+        if cap is not None:
+            by_phase.setdefault(cap.phase, []).append(t)
+    gated = {str(g.get("phase")) for g in pending_gates}
+    declined = {str(a.get("phase")) for a in approvals if a.get("decision") == "declined"}
+    rows = []
+    for phase, ts in by_phase.items():
+        kinds = [t.get("kind") for t in ts]
+        if phase in gated:
+            state = "GATE"
+        elif "running" in kinds:
+            state = "RUNNING"
+        elif phase in declined and not ts:
+            state = "DECLINED"
+        elif ts:
+            state = "DONE"
+        else:
+            state = "QUEUED"
+        bad = [t for t in ts if t.get("kind") not in ("ok", "running")]
+        starts = sorted(t["started_at"] for t in ts if t.get("started_at"))
+        ends = sorted(t["finished_at"] for t in ts if t.get("finished_at"))
+        rows.append({"phase": phase, "state": state, "tasks": len(ts), "incomplete": bool(bad),
+                     "problems": len(bad), "started_at": starts[0] if starts else "",
+                     "finished_at": ends[-1] if ends and state == "DONE" else ""})
+    last = max((i for i, r in enumerate(rows) if r["tasks"]), default=-1)
+    for i, r in enumerate(rows):
+        if r["state"] == "QUEUED" and (finished or i < last):
+            r["state"] = "SKIPPED"
+    return rows
+
+
+# ── bridge ──────────────────────────────────────────────────────────────────
+
+@dataclass
+class Run:
+    engagement_id: str
+    target: str
+    scope_path: str
+    runbook: str
+    goal: str
+    status: str = "running"            # running | <summary status>
+    outcome: str = ""                  # complete | INCOMPLETE | failed
+    reasons: list[str] = field(default_factory=list)
+    summary: dict = field(default_factory=dict)
+    started_at: str = field(default_factory=_now)
+    finished_at: str = ""
+    state: Any = None
+    stream: deque = field(default_factory=lambda: deque(maxlen=STREAM_LIMIT))
+    seq: int = 0
+    scope_denials: int = 0
+
+
+class Bridge:
+    """Request handlers. ``write`` sends a push message; ``run_fn`` is
+    ``redops.runtime.run_engagement`` unless a test replaces it."""
+
+    def __init__(self, write: Writer, run_fn: Callable[..., dict] | None = None) -> None:
+        self.write = write
+        self.run_fn = run_fn
+        self.gates = GateQueue()
+        self.runs: dict[str, Run] = {}
+        self._plans: dict[str, tuple[dict, Any]] = {}   # digest -> (form values, PreflightPlan)
+        self._lock = threading.RLock()
+        self._schema_ready = False
+        self._schema_lock = threading.Lock()
+
+    def _ensure_schema(self) -> None:
+        """Migrate the stores once, before any reader or run touches them. The UI polls from
+        its own thread while a run starts, so this must never run twice at the same time."""
+        with self._schema_lock:
+            if not self._schema_ready:
+                from redops.runtime import init_schema
+                init_schema()
+                self._schema_ready = True
+
+    # dispatch -------------------------------------------------------------
+    def handle(self, msg: dict) -> dict:
+        mid = msg.get("id")
+        method = str(msg.get("method", ""))
+        fn = getattr(self, f"m_{method}", None)
+        if fn is None:
+            return {"id": mid, "error": f"unknown method {method!r}"}
+        try:
+            return {"id": mid, "result": fn(**(msg.get("params") or {}))}
+        except Exception as exc:  # every failure goes back to the operator, never swallowed
+            traceback.print_exc(file=sys.stderr)
+            return {"id": mid, "error": f"{type(exc).__name__}: {exc}"}
+
+    # methods --------------------------------------------------------------
+    def m_hello(self) -> dict:
+        s = _settings()
+        return {"protocol": PROTOCOL_VERSION, "version": _version(), "operator_log": str(s.operator_log_path),
+                "database": str(s.database_path), "actor": ACTOR}
+
+    def m_engagements(self) -> list[dict]:
+        from redops.models import EngagementRecord
+        self._ensure_schema()
+        rows = []
+        for e in EngagementRecord.select().order_by(EngagementRecord.id.desc()):  # type: ignore[attr-defined]
+            meta = json.loads(e.metadata_json or "{}")
+            run = self.runs.get(e.engagement_id)
+            rows.append({"engagement_id": e.engagement_id, "target": e.name,
+                         "runbook": str(meta.get("runbook_id", "")),
+                         "status": run.status if run else (e.status or ""),
+                         "outcome": run.outcome if run else "", "live": bool(run)})
+        known = {r["engagement_id"] for r in rows}
+        for run in self.runs.values():   # a run that has not been persisted yet
+            if run.engagement_id not in known:
+                rows.insert(0, {"engagement_id": run.engagement_id, "target": run.target, "runbook": run.runbook,
+                                "status": run.status, "outcome": run.outcome, "live": True})
+        return rows
+
+    def m_runbooks(self) -> list[dict]:
+        from redops.runbooks.library import RUNBOOKS
+        return [{"id": r.id, "name": r.name, "description": r.description, "opsec_level": r.opsec_level,
+                 "phases": list(r.phases), "gates": list(r.gates)} for r in RUNBOOKS.values()]
+
+    def m_scope_preview(self, path: str) -> dict:
+        from redops.main import load_scope
+        p = Path(path).expanduser()
+        if not p.is_file():
+            raise FileNotFoundError(f"scope file not found: {path}")
+        sd = load_scope(p)
+        return {"path": str(p), "text": p.read_text(encoding="utf-8"),
+                "domains": sd.domains, "cidr_ranges": sd.cidr_ranges, "allowed_ports": sd.allowed_ports,
+                "denied_domains": sd.denied_domains, "denied_cidr_ranges": sd.denied_cidr_ranges,
+                "enforce_ports": bool(_settings().scope_enforce_ports)}
+
+    def m_plan(self, target: str, scope: str, runbook: str = "full-pentest", goal: str = "") -> dict:
+        """Build the preflight plan for the form values. No traffic is sent."""
+        from redops.main import load_scope
+        from redops.preflight import build_preflight
+        from redops.runbooks.library import get_runbook
+
+        if not target.strip() or not scope.strip():
+            raise ValueError("target and scope file are required")
+        settings = _settings()
+        values = {"target": target.strip(), "scope": scope.strip(), "runbook": runbook.strip() or "full-pentest",
+                  "goal": goal.strip()}
+        plan = build_preflight(target=values["target"], scope_definition=load_scope(Path(values["scope"])),
+                               runbook=get_runbook(values["runbook"]), settings=settings,
+                               enforce_ports=settings.scope_enforce_ports)
+        with self._lock:
+            self._plans[plan.digest] = (values, plan)
+        return {"plan": plan.to_dict(), "text": plan.render(), "digest": plan.digest,
+                "requires_confirmation": plan.requires_confirmation, "target_in_scope": plan.target_in_scope}
+
+    def m_start(self, digest: str, confirmed: bool = False) -> dict:
+        """Start the run for a plan this bridge issued. ``confirmed`` is the operator's
+        explicit confirmation in the plan modal; active plans refuse to start without it.
+        The runtime recomputes the plan and refuses again if the digest no longer matches."""
+        from redops.preflight import Confirmation
+
+        self._ensure_schema()
+        with self._lock:
+            entry = self._plans.get(digest)
+            if entry is None:
+                raise ValueError("unknown plan: build the plan again and review it before starting")
+            values, plan = entry
+            if not plan.target_in_scope:
+                raise ValueError(f"target is out of scope: {plan.target_rejection}")
+            if plan.requires_confirmation and not confirmed:
+                raise ValueError("this plan sends traffic to the target and needs explicit confirmation")
+            if any(r.status == "running" for r in self.runs.values()):
+                raise ValueError("an engagement is already running")
+            del self._plans[digest]   # one confirmation starts one run
+            eid = f"eng-{uuid4().hex[:8]}"
+            run = Run(eid, values["target"], values["scope"], values["runbook"], values["goal"])
+            from redops.operator_view import EngagementState
+            run.state = EngagementState(eid)
+            self.runs[eid] = run
+        confirmation = Confirmation(plan.digest, ACTOR) if confirmed else None
+        threading.Thread(target=self._run, args=(run, confirmation), name=f"run-{eid}", daemon=True).start()
+        return {"engagement_id": eid}
+
+    def m_snapshot(self, engagement_id: str) -> dict:
+        from redops.runbooks.library import RUNBOOKS
+
+        run = self.runs.get(engagement_id)
+        findings = finding_rows(self._findings(engagement_id))
+        sev: dict[str, int] = {}
+        for r in findings:
+            sev[r[1].lower()] = sev.get(r[1].lower(), 0) + 1
+        out: dict[str, Any] = {
+            "engagement_id": engagement_id,
+            "findings": [{"priority": round(s, 3), "severity": sv, "type": ft, "title": ti, "state": st, "target": tg}
+                         for s, sv, ft, ti, st, tg in findings],
+            "severity_counts": sev,
+            "investigations": [dict(zip(("finding", "playbook", "status", "steps", "awaiting"), r))
+                               for r in investigation_rows(Path(_settings().operator_log_path), engagement_id)],
+            "gates": [{"phase": g.phase, "reason": g.reason} for g in self.gates.pending(engagement_id)],
+            "live": run is not None,
+        }
+        meta = self._meta(engagement_id)
+        runbook_id = run.runbook if run else meta.get("runbook_id", "")
+        rb = RUNBOOKS.get(runbook_id)
+        out.update({"target": run.target if run else meta.get("target", ""), "runbook": runbook_id,
+                    "goal": run.goal if run else meta.get("goal", ""),
+                    "scope_path": run.scope_path if run else "",
+                    "runbook_gates": list(rb.gates) if rb else []})
+        if run is not None and run.state is not None:
+            snap = run.state.snapshot()
+            out.update({
+                "status": run.status, "outcome": run.outcome, "reasons": run.reasons,
+                "started_at": run.started_at, "finished_at": run.finished_at,
+                "tasks": [dict(zip(("capability", "label", "kind", "findings", "ops", "detail"), r))
+                          for r in task_rows(run.state)],
+                "counts": snap["counts"], "status_lines": status_lines(run.state),
+                "budget": snap["budget"], "audit": snap["audit"], "approvals": snap["approvals"],
+                "cancel_requested": snap["cancel_requested"], "scope_denials": run.scope_denials,
+                "events": run.seq,
+                "phases": phase_rows(list(rb.phases) if rb else [], snap["tasks"], snap["pending_gates"],
+                                     snap["approvals"], finished=run.status != "running"),
+            })
+        else:
+            out.update({"status": meta.get("status", ""), "outcome": "", "reasons": [], "tasks": [], "counts": {},
+                        "status_lines": [], "approvals": [], "cancel_requested": "", "scope_denials": 0,
+                        "events": 0, "budget": None, "audit": None,
+                        "phases": [{"phase": p, "state": "UNKNOWN", "tasks": 0, "incomplete": False, "problems": 0,
+                                    "started_at": "", "finished_at": ""} for p in (rb.phases if rb else [])]})
+        return out
+
+    def m_stream(self, engagement_id: str, after: int = 0, limit: int = 500) -> dict:
+        """Events of a live run with seq > after. Past runs fall back to their ledger lines."""
+        run = self.runs.get(engagement_id)
+        if run is None:
+            return {"live": False, "seq": 0, "events": self._ledger_lines(engagement_id, limit)}
+        with self._lock:
+            evs = [e for e in run.stream if e["seq"] > after][-limit:]
+            return {"live": True, "seq": run.seq, "events": evs}
+
+    def m_decide(self, engagement_id: str, phase: str, approve: bool) -> dict:
+        ok = self.gates.decide(engagement_id, phase, bool(approve), actor=ACTOR)
+        if not ok:
+            raise ValueError(f"no gate pending for {phase}")
+        return {"phase": phase, "decision": "approved" if approve else "declined", "actor": ACTOR}
+
+    def m_cancel(self, engagement_id: str) -> dict:
+        run = self.runs.get(engagement_id)
+        if run is None or run.state is None or run.status != "running" or not run.state.request_cancel("operator (tui)"):
+            raise ValueError("nothing running to cancel")
+        return {"cancel_requested": True}
+
+    def m_steer(self, engagement_id: str, instruction: str) -> dict:
+        """Operator guidance for the next planning step (same event as ``redops guide``)."""
+        from redops.core.event_bus import EventBus
+        from redops.core.events import OPERATOR_GUIDED, Event
+
+        run = self.runs.get(engagement_id)
+        if run is None or run.status != "running":
+            raise ValueError("steering needs an engagement running in this session")
+        if not instruction.strip():
+            raise ValueError("empty instruction")
+        EventBus.get_instance().publish(Event(type=OPERATOR_GUIDED, engagement_id=engagement_id,
+                                              publisher="tui", payload={"instruction": instruction.strip(),
+                                                                         "actor": ACTOR}))
+        return {"sent": True}
+
+    def m_audit(self, engagement_id: str = "") -> dict:
+        """Ledger verification plus, for a live run, its audit health and approval records."""
+        from redops.kernel.ledger import verify_ledger
+
+        path = Path(_settings().operator_log_path)
+        report = verify_ledger(path).to_dict() if path.exists() else {
+            "ok": True, "records": 0, "legacy_lines": 0, "errors": [], "head_checked": False, "missing": True}
+        out: dict[str, Any] = {"path": str(path), "verification": report, "health": None, "approvals": [],
+               "summary_audit": None}
+        run = self.runs.get(engagement_id) if engagement_id else None
+        if run is not None and run.state is not None:
+            snap = run.state.snapshot()
+            out["health"] = snap["audit"]
+            out["approvals"] = snap["approvals"]
+            out["summary_audit"] = run.summary.get("audit")
+        return out
+
+    # internals ------------------------------------------------------------
+    def _run(self, run: Run, confirmation) -> None:
+        from redops.main import load_scope
+        from redops.operator_view import verdict
+
+        run_fn = self.run_fn
+        if run_fn is None:
+            from redops.runtime import run_engagement
+            run_fn = run_engagement
+        self.write({"push": "run_started", "data": {"engagement_id": run.engagement_id}})
+        try:
+            summary = run_fn(
+                target=run.target, scope_definition=load_scope(Path(run.scope_path)),
+                scope_path=Path(run.scope_path), runbook=run.runbook, goal=run.goal,
+                engagement_id=run.engagement_id, confirmation=confirmation, state=run.state,
+                gate_handler=lambda e, orch: self._on_gate(run, e, orch),
+                event_printer=lambda e: self._on_event(run, e),
+            )
+            outcome, reasons = verdict(summary, run.state)
+            with self._lock:
+                run.summary, run.outcome, run.reasons = summary, outcome, reasons
+                run.status = str(summary.get("status", "finished"))
+        except Exception as exc:
+            traceback.print_exc(file=sys.stderr)
+            with self._lock:
+                run.status, run.outcome, run.reasons = "failed", "failed", [f"{type(exc).__name__}: {exc}"]
+        run.finished_at = _now()
+        self.gates.discard(run.engagement_id)   # nothing is waiting on a gate once the run has returned
+        self.write({"push": "run_finished", "data": {"engagement_id": run.engagement_id, "status": run.status,
+                                                     "outcome": run.outcome, "reasons": run.reasons,
+                                                     "report": run.summary.get("report")}})
+
+    def _on_gate(self, run: Run, event, orchestrator) -> None:
+        p = event.payload or {}
+        phase = str(p.get("phase", p.get("reason", "?")))
+        self.gates.raise_gate(event.engagement_id or run.engagement_id, phase, str(p.get("reason", "")), orchestrator)
+        self.write({"push": "gate", "data": {"engagement_id": run.engagement_id, "phase": phase,
+                                             "reason": str(p.get("reason", ""))}})
+
+    def _on_event(self, run: Run, event) -> None:
+        from redops.core.events import SCOPE_REJECTED
+        if event.engagement_id not in ("", run.engagement_id):
+            return
+        tag, level, text = describe_event(event)
+        with self._lock:
+            run.seq += 1
+            if event.type == SCOPE_REJECTED:
+                run.scope_denials += 1
+            run.stream.append({"seq": run.seq, "at": _now(), "tag": tag, "level": level, "text": text,
+                               "type": event.type})
+
+    def _findings(self, engagement_id: str) -> list[dict]:
+        from redops.core.memory_manager import MemoryManager
+        from redops.persistence import KERNEL, store_path
+        return MemoryManager(db_path=store_path(_settings(), KERNEL)).get_findings(engagement_id=engagement_id)
+
+    def _meta(self, engagement_id: str) -> dict:
+        try:
+            from redops.models import EngagementRecord
+            self._ensure_schema()
+            e = EngagementRecord.get_or_none(EngagementRecord.engagement_id == engagement_id)
+        except Exception:
+            return {}
+        if e is None:
+            return {}
+        meta = json.loads(e.metadata_json or "{}")
+        return {"runbook_id": meta.get("runbook_id", ""), "target": e.name, "status": e.status or "",
+                "goal": meta.get("goal_description", "")}
+
+    def _ledger_lines(self, engagement_id: str, limit: int) -> list[dict]:
+        path = Path(_settings().operator_log_path)
+        if not path.exists():
+            return []
+        out = []
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if engagement_id not in line:
+                continue
+            try:
+                d = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            ev = str(d.get("event", "?"))
+            level = "error" if ev in ("policy_blocked", "audit_gap", "http_request_rejected") else (
+                "gate" if ev == "gate_decision" else "info")
+            text = " ".join(f"{k}={v}" for k, v in d.items()
+                            if k not in ("schema", "seq", "prev_hash", "hash", "event", "timestamp",
+                                         "engagement_id", "plan"))[:200]
+            out.append({"seq": d.get("seq", 0), "at": d.get("timestamp", ""), "tag": ev.upper(), "level": level,
+                        "text": text, "type": ev})
+        return out[-limit:]
+
+
+def _version() -> str:
+    try:
+        from importlib.metadata import version
+        return version("redops")
+    except Exception:
+        return "dev"
+
+
+# ── process entry point ─────────────────────────────────────────────────────
+
+def serve(stdin, out) -> None:
+    lock = threading.Lock()
+
+    def write(obj: dict) -> None:
+        line = json.dumps(obj, default=str)
+        with lock:
+            out.write(line + "\n")
+            out.flush()
+
+    bridge = Bridge(write)
+    write({"push": "ready", "data": {"protocol": PROTOCOL_VERSION}})
+    for line in stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError as exc:
+            write({"id": None, "error": f"bad json: {exc}"})
+            continue
+        if msg.get("method") == "shutdown":
+            write({"id": msg.get("id"), "result": {"bye": True}})
+            break
+        write(bridge.handle(msg))
+    # stop any running engagement cleanly when the UI goes away
+    for run in bridge.runs.values():
+        if run.status == "running" and run.state is not None:
+            run.state.request_cancel("operator (tui closed)")
+
+
+def main() -> None:
+    # Keep the real stdout for the protocol; everything else that prints goes to stderr.
+    proto = os.fdopen(os.dup(1), "w", encoding="utf-8", buffering=1)
+    os.dup2(2, 1)
+    sys.stdout = sys.stderr
+    serve(sys.stdin, proto)
+
+
+if __name__ == "__main__":
+    main()
