@@ -164,11 +164,24 @@ class EngagementState:
         with self._lock:
             return list(self._tasks.values())
 
+    def _superseded(self, t: TaskView) -> bool:
+        """A task blocked while a gate was pending that later re-ran (same capability and target,
+        started later) and reached a non-blocked state. A blocked task with no later re-run
+        (declined or never approved) is not superseded and still counts."""
+        if t.kind != "blocked":
+            return False
+        order = list(self._tasks.values())
+        i = order.index(t)
+        return any(o.capability == t.capability and o.target == t.target and o.kind != "blocked"
+                   for o in order[i + 1:])
+
     def snapshot(self) -> dict:
         with self._lock:
             tasks = [t.to_dict() for t in self._tasks.values()]
             counts: dict[str, int] = {}
             for t in self._tasks.values():
+                if self._superseded(t):
+                    continue
                 counts[t.kind] = counts.get(t.kind, 0) + 1
             return {
                 "engagement_id": self.engagement_id, "tasks": tasks, "counts": counts,
@@ -222,7 +235,7 @@ def verdict(summary: dict, state: "EngagementState | None" = None) -> tuple[str,
         reasons.append("evidence/replay writes failed")
     if (summary.get("budget") or {}).get("halted"):
         reasons.append("LLM budget halted")
-    if summary.get("status") in ("aborted", "cancelled"):
+    if summary.get("status") and summary["status"] not in ("complete", "completed", "goal_achieved"):
         reasons.append(f"engagement {summary['status']}")
     if state is not None:
         label = {"failed": "failed", "timed_out": "timed out", "cancelled": "cancelled",

@@ -73,11 +73,8 @@ class TestBridgeEndToEnd(unittest.TestCase):
             self.assertIn("vuln_analysis", answered)
             fin = [p for p in self.pushes if p.get("push") == "run_finished"][-1]["data"]
             self.assertEqual(fin["status"], "complete")
-            # operator_view.verdict (unchanged here) counts the first-pass tasks that were blocked
-            # while the gate was pending, even though they re-ran successfully after approval, so an
-            # approved gated run reads INCOMPLETE with exactly that one reason and nothing else.
-            self.assertEqual(fin["outcome"], "INCOMPLETE")
-            self.assertTrue(all("blocked or declined" in r for r in fin["reasons"]), fin["reasons"])
+            # tasks blocked while the gate was pending re-ran after approval, so the run is clean
+            self.assertEqual(fin["outcome"], "complete", fin["reasons"])
 
             snap = self.bridge.m_snapshot(eid)
             self.assertTrue(snap["findings"])
