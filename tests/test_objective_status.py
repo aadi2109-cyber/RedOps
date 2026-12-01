@@ -128,6 +128,10 @@ class TestEngagementStatus(unittest.TestCase):
         orch.advance_objective.side_effect = [True] * (len(objectives) - 1) + [False]
         cyber = MagicMock()
 
+        async def baseline(*args, **kwargs):
+            return ""
+        cyber.run_baseline_scan.side_effect = baseline
+
         async def run_objective(**kwargs):
             return reports.pop(0)
         cyber.run_objective.side_effect = run_objective

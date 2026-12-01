@@ -24,6 +24,7 @@ KNOWN_TOOLS: dict[str, ToolSpec] = {
     "subfinder": ToolSpec("subfinder", ["--version"]),
     "amass":     ToolSpec("amass",     ["-version"]),
     "dnsx":      ToolSpec("dnsx",      ["-version"]),
+    "rustscan":  ToolSpec("rustscan",  ["--version"]),
     "nmap":      ToolSpec("nmap",      ["--version"]),
     "ffuf":      ToolSpec("ffuf",      ["-V"]),
     "nuclei":    ToolSpec("nuclei",    ["-version"]),

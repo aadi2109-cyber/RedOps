@@ -17,6 +17,7 @@ class ToolMetadata:
     risk_level: str               # LOW | MEDIUM | HIGH | CRITICAL
     required_privileges: str      # "none" | "root" | "operator_gate"
     installed: bool = True        # set False by ToolDiscovery if binary missing
+    priority: int = 100           # lower is preferred by resolve(); ties keep registration order
 
 
 class PluginRegistry:
@@ -91,7 +92,7 @@ class PluginRegistry:
         """
         candidates = self._registry.get(capability_id, [])
         opsec_level = getattr(opsec_policy, "level", "NORMAL") if opsec_policy else "NORMAL"
-        for adapter_class, meta in candidates:
+        for adapter_class, meta in sorted(candidates, key=lambda c: c[1].priority):  # stable
             if not meta.installed:
                 continue
             if opsec_level == "SILENT" and meta.risk_level not in ("LOW",):

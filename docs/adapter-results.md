@@ -69,7 +69,7 @@ duplicate findings).
 
 ## Migration status
 
-All executing adapters are migrated (`nmap`, `ffuf`, `nuclei`, `sqlmap`, `amass`,
+All executing adapters are migrated (`rustscan`, `nmap`, `ffuf`, `nuclei`, `sqlmap`, `amass`,
 `subfinder`, `dnsx`, `form_crawler`, `owasp_checker`, `nvd_cve`). Adapters that
 record nothing are treated as legacy: no recorded failures means `success`, as
 before. `recon/ffuf_stub.py` is a non-executing placeholder.

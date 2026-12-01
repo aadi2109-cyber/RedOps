@@ -331,6 +331,25 @@ class Planner:
                            " (authority attempt)" if exc.authority else "", exc)
             return {}
 
+    def permits(self, capability, target_type: str) -> str:
+        """Why `capability` may not run for this runbook/target type/opsec level, or "" if it may.
+
+        Mirrors the filters in plan() (and PolicyEngine.evaluate) so a caller that
+        picks a capability itself does not queue a task that is certain to be refused.
+        """
+        runbook = self._runbook
+        if capability.id in (getattr(runbook, "excluded_capabilities", None) or []):
+            return "excluded by the runbook"
+        phases = getattr(runbook, "phases", None) if runbook else None
+        if phases and capability.phase not in phases:
+            return f"phase '{capability.phase}' is not in the runbook"
+        if capability.id not in TARGET_CAPABILITY_MAP.get(target_type, []):
+            return f"not valid for a {target_type} target"
+        opsec_level = getattr(runbook, "opsec_level", "NORMAL") if runbook else "NORMAL"
+        if OPSEC_LEVELS.index(capability.opsec_min) > OPSEC_LEVELS.index(opsec_level):
+            return f"needs opsec level {capability.opsec_min} or higher (runbook is {opsec_level})"
+        return ""
+
     def make_task(
         self,
         capability,
