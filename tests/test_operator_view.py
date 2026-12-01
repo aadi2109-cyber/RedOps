@@ -164,6 +164,13 @@ def _ev(bus, type_, payload, eng="e1"):
 
 
 class TestFailedEngagementStatus(unittest.TestCase):
+    def test_failed_objectives_are_named_in_the_reasons(self):
+        out, reasons = verdict({"status": "failed", "failed_objectives": [
+            "a1: No successful tool runs (0 attempted: none)", "b2: x", "c3: y", "d4: z"]})
+        self.assertEqual(out, "INCOMPLETE")
+        self.assertIn("objective failed: a1: No successful tool runs (0 attempted: none)", reasons)
+        self.assertIn("1 more objective(s) failed", reasons)
+
     def test_failed_engagement_is_never_complete(self):
         out, reasons = verdict({"status": "failed", "incomplete_runs": []})
         self.assertEqual(out, "INCOMPLETE")
