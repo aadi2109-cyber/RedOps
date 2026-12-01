@@ -314,13 +314,13 @@ class TestExecutionEngineWiring(unittest.TestCase):
             engine = ExecutionEngine(gate, _OneAdapterRegistry(FormCrawlerAdapter()), bus)
             task = Task(capability="web_param_discovery", target="127.0.0.1", phase="scanning",
                         engagement_id="eng-1",
-                        options={"port": fx.port, "urls": [f"http://evil.example:{fx.port}/?token=abc"]})
+                        options={"port": fx.port, "urls": [f"http://evil.example:{fx.port}/?token=s3cretvalue"]})
             result = asyncio.run(engine.execute_task(task))
         self.assertIn(result.status, ("success", "zero_results"))
         rejected = [e for e in events if e.type == SCOPE_REJECTED and e.publisher == "scope_aware_http"]
         allowed = [e for e in events if e.type == HTTP_REQUEST_AUTHORIZED]
         self.assertEqual(len(rejected), 1)
-        self.assertNotIn("abc", repr(rejected[0].payload))
+        self.assertNotIn("s3cretvalue", repr(rejected[0].payload))
         self.assertEqual(rejected[0].engagement_id, "eng-1")
         self.assertGreaterEqual(len(allowed), 1)
         EventBus.reset()

@@ -6,6 +6,7 @@ import urllib.parse
 from html.parser import HTMLParser
 
 from redops.adapters.base import ToolAdapter
+from redops.core.supervision import AdapterCancelled, AdapterTimeout
 from redops.core.plugin_registry import PluginRegistry, ToolMetadata
 from redops.models.finding import Finding
 
@@ -92,6 +93,7 @@ class FormCrawlerAdapter(ToolAdapter):
         return subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
 
     def _probe_url(self, url: str) -> None:
+        self.check_cancelled()
         try:
             # Scope is re-checked for this URL and every redirect hop; an
             # out-of-scope URL raises DestinationRejected before anything is sent.
@@ -100,6 +102,8 @@ class FormCrawlerAdapter(ToolAdapter):
                 headers={"User-Agent": "redops-form-crawler/1.0"},
                 timeout=8, follow_redirects=True, max_body_bytes=65536,
             )
+        except (AdapterCancelled, AdapterTimeout):
+            raise
         except Exception:
             return
         if not resp.ok or "html" not in resp.header("content-type").lower():

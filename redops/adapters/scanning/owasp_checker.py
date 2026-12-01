@@ -5,6 +5,7 @@ import subprocess
 import urllib.parse
 
 from redops.adapters.base import ToolAdapter
+from redops.core.supervision import AdapterCancelled, AdapterTimeout
 from redops.core.plugin_registry import PluginRegistry, ToolMetadata
 from redops.models.finding import Finding
 
@@ -80,6 +81,7 @@ class OwaspCheckerAdapter(ToolAdapter):
         self._vulns = []
 
         for port in ports:
+            self.check_cancelled()
             scheme = "https" if port in self._HTTPS_PORTS else "http"
             self._base_url = f"{scheme}://{target}:{port}"
 
@@ -127,6 +129,8 @@ class OwaspCheckerAdapter(ToolAdapter):
     def _check_headers(self, url: str) -> None:
         try:
             resp = self._fetch(url, timeout=8)
+        except (AdapterCancelled, AdapterTimeout):
+            raise
         except Exception:
             return
         headers = resp.headers
@@ -175,6 +179,8 @@ class OwaspCheckerAdapter(ToolAdapter):
                         "description": f"Sensitive path accessible: {path}",
                         "evidence": f"HTTP 200 on {url}",
                     })
+            except (AdapterCancelled, AdapterTimeout):
+                raise
             except Exception:
                 continue
 
@@ -197,6 +203,8 @@ class OwaspCheckerAdapter(ToolAdapter):
                             "evidence": f"DB error in response to payload: {payload!r}",
                         })
                         return  # one hit per param is enough
+                except (AdapterCancelled, AdapterTimeout):
+                    raise
                 except Exception:
                     continue
 
@@ -217,6 +225,8 @@ class OwaspCheckerAdapter(ToolAdapter):
                         "description": f"Reflected XSS on parameter '{param}'",
                         "evidence": f"Payload reflected unescaped in response",
                     })
+            except (AdapterCancelled, AdapterTimeout):
+                raise
             except Exception:
                 continue
 
@@ -242,6 +252,8 @@ class OwaspCheckerAdapter(ToolAdapter):
                         "description": f"Open redirect on parameter '{param}'",
                         "evidence": f"Location: {location}",
                     })
+            except (AdapterCancelled, AdapterTimeout):
+                raise
             except Exception:
                 continue
 
@@ -260,6 +272,8 @@ class OwaspCheckerAdapter(ToolAdapter):
                     "description": f"CORS misconfiguration: Access-Control-Allow-Origin: {acao}",
                     "evidence": f"ACAO: {acao}, ACAC: {acac}",
                 })
+        except (AdapterCancelled, AdapterTimeout):
+            raise
         except Exception:
             pass
 
@@ -278,6 +292,8 @@ class OwaspCheckerAdapter(ToolAdapter):
                     "description": f"Dangerous HTTP methods enabled: {', '.join(dangerous)}",
                     "evidence": f"Allow: {allow}",
                 })
+        except (AdapterCancelled, AdapterTimeout):
+            raise
         except Exception:
             pass
 
@@ -290,6 +306,7 @@ class OwaspCheckerAdapter(ToolAdapter):
         Raises on 4xx/5xx like urllib.urlopen did, so callers keep treating
         error pages as "no signal".
         """
+        self.check_cancelled()
         resp = self.http().request(
             method, url, headers=headers, timeout=timeout,
             follow_redirects=True, max_body_bytes=max_body_bytes,
@@ -299,6 +316,7 @@ class OwaspCheckerAdapter(ToolAdapter):
         return resp
 
     def _send(self, url: str, params: dict, method: str, *, timeout: float, follow_redirects: bool):
+        self.check_cancelled()
         if method == "POST":
             return self.http().request(
                 "POST", url, body=urllib.parse.urlencode(params).encode(),

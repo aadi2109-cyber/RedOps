@@ -109,6 +109,7 @@ class FfufAdapter(ToolAdapter):
 
         last_proc = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
         for i, port in enumerate(ports):
+            self.check_cancelled()
             scheme = "https" if port in _HTTPS_PORTS else "http"
             if port not in (80, 443):
                 url = f"{scheme}://{target}:{port}/FUZZ"
@@ -127,10 +128,7 @@ class FfufAdapter(ToolAdapter):
                 "-timeout", "10",
                 "-s",
             ]
-            proc = subprocess.run(
-                command, capture_output=True, text=True,
-                timeout=self.timeout_seconds, check=False,
-            )
+            proc = self.run_command(command)
             last_proc = proc
             # Merge additional port output files into primary output path
             if i > 0 and out_path.exists():

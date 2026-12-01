@@ -34,11 +34,13 @@ import ipaddress
 import socket
 import ssl
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import Callable, Iterable
 from urllib.parse import SplitResult, parse_qsl, urlencode, urljoin, urlsplit
 
 from redops.core.scope_gate import ScopeGate, ScopeViolation, effective_port
+from redops.core.supervision import CancelToken
 
 ALLOWED_SCHEMES = frozenset({"http", "https"})
 REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
@@ -149,6 +151,7 @@ class ScopedHttpClient:
         connection_factory: Callable[[Destination, float], http.client.HTTPConnection] | None = None,
         ssl_context: ssl.SSLContext | None = None,
         user_agent: str = "redops/1.0",
+        cancel_token: CancelToken | None = None,
     ) -> None:
         if scope_gate is None:
             raise ValueError("ScopedHttpClient requires the engagement's ScopeGate")
@@ -157,6 +160,9 @@ class ScopedHttpClient:
         self._connection_factory = connection_factory or self._connect
         self._ssl_context = ssl_context or _unverified_context()
         self._user_agent = user_agent
+        # Shared with the adapter by ExecutionEngine; checked before every request,
+        # redirect hop and body chunk so a cancelled task stops sending traffic.
+        self.cancel_token = cancel_token
         self._decisions: list[dict] = []
         self._lock = threading.Lock()
 
@@ -295,6 +301,7 @@ class ScopedHttpClient:
         follow_redirects: bool = False,
         max_redirects: int = 5,
         max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
+        total_timeout: float = 60.0,
     ) -> HttpResponse:
         """Send one request (and, if asked, follow redirects), authorizing each hop first.
 
@@ -304,9 +311,14 @@ class ScopedHttpClient:
         method = method.upper()
         history: list[str] = []
         current = url
+        deadline = time.monotonic() + total_timeout
         while True:
+            self._checkpoint(deadline)
             dest = self.authorize(current, method)
-            resp = self._send(dest, method, headers or {}, body, timeout, max_body_bytes)
+            resp = self._send(
+                dest, method, headers or {}, body,
+                max(0.1, min(timeout, deadline - time.monotonic())), max_body_bytes, deadline,
+            )
             location = resp.header("location")
             if not (follow_redirects and resp.status in REDIRECT_STATUSES and location):
                 resp.history = history
@@ -321,14 +333,37 @@ class ScopedHttpClient:
     def get(self, url: str, **kwargs) -> HttpResponse:
         return self.request("GET", url, **kwargs)
 
-    def _send(self, dest: Destination, method: str, headers: dict, body, timeout: float, max_body_bytes: int) -> HttpResponse:
+    def _checkpoint(self, deadline: float) -> None:
+        """Stop before sending anything if the task was cancelled or time is up."""
+        if self.cancel_token is not None:
+            self.cancel_token.raise_if_stopped()
+        if time.monotonic() >= deadline:
+            raise TimeoutError("HTTP request exceeded its total time budget")
+
+    def _read_body(self, raw, max_bytes: int, deadline: float) -> bytes:
+        # Read in chunks so a server that trickles bytes can neither outlast the
+        # total budget nor hold a cancelled task open.
+        chunks, size = [], 0
+        while size < max_bytes:
+            self._checkpoint(deadline)
+            # read1 returns whatever is available instead of waiting to fill the
+            # buffer, so the deadline/cancel checks above run between chunks.
+            chunk = raw.read1(min(8192, max_bytes - size))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            size += len(chunk)
+        return b"".join(chunks)
+
+    def _send(self, dest: Destination, method: str, headers: dict, body, timeout: float,
+              max_body_bytes: int, deadline: float) -> HttpResponse:
         conn = self._connection_factory(dest, timeout)
         try:
             send_headers = {"Host": dest.host_header, "User-Agent": self._user_agent}
             send_headers.update(headers)
             conn.request(method, dest.path, body=body, headers=send_headers)
             raw = conn.getresponse()
-            data = raw.read(max_body_bytes) if method != "HEAD" else b""
+            data = self._read_body(raw, max_body_bytes, deadline) if method != "HEAD" else b""
             merged: dict[str, str] = {}
             for name, value in raw.getheaders():
                 key = name.lower()

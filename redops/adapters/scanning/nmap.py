@@ -50,7 +50,7 @@ class NmapAdapter(ToolAdapter):
             # Bound each NSE script so wildcard families (e.g. http-*) can't stall the scan.
             command += [f"--script={scripts}", "--script-timeout", "30s"]
         command.append(target)
-        return subprocess.run(command, capture_output=True, text=True, timeout=self.timeout_seconds, check=False)
+        return self.run_command(command)
 
     def capture_stdout(self, proc: subprocess.CompletedProcess) -> str:
         if self._output_path and self._output_path.exists():

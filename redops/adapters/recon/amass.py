@@ -30,7 +30,7 @@ class AmassAdapter(ToolAdapter):
         engagement_id = str(options.get("engagement_id", uuid4().hex[:8])).replace("/", "_").replace("\\", "_")
         self._output_path = Path(tempfile.gettempdir()) / f"amass_{engagement_id}.txt"
         command = ["amass", "enum", "-passive", "-d", target, "-o", str(self._output_path)]
-        return subprocess.run(command, capture_output=True, text=True, timeout=self.timeout_seconds, check=False)
+        return self.run_command(command)
 
     def capture_stdout(self, proc: subprocess.CompletedProcess) -> str:
         if self._output_path and self._output_path.exists():

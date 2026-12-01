@@ -1,6 +1,6 @@
 # 03 — Add execution supervision with real cancellation semantics
 
-Status: open
+Status: claimed
 Agent: Execution Agent
 Priority: P0
 Type: task
@@ -34,3 +34,4 @@ Coordinate task-state/result contract with Tickets 04 and 09.
 
 
 ## Comments
+- 2026-12-01: Implemented in `redops/core/supervision.py` (`CancelToken`, `run_command`, `TaskState`) and `ExecutionEngine` (`cancel_task`, `cancel_all`, `shutdown`, `task_state`, `orphaned_task_ids`). All subprocess adapters use `ToolAdapter.run_command`; native adapters and `ScopedHttpClient` poll the token. Documented in `docs/adapter-execution.md`. Not done here: adapter `prepare()` version probes still use a plain 5 s `subprocess.run`; runtime/CLI has no user-facing cancel command yet (belongs with ticket 10). New `cancelled` status is minimal; the full result contract is ticket 04. Left open for review.
