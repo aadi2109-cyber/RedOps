@@ -18,17 +18,20 @@ letting the calling AgentLoop use its existing graph-walk path.
 from __future__ import annotations
 
 from redops.adapters.results import USABLE_STATUSES
+from redops.core.execution_engine import TaskResult
 
 import json
 import logging
 from dataclasses import dataclass, field
 
 from redops.core.capability_registry import TOOL_ALIASES as _TOOL_ALIASES
+from redops.core.task_contract import LoopGuard, TaskContractError, validate_llm_options
 from redops.llm.base import CompletionOptions, LLMTransportError
 
 logger = logging.getLogger(__name__)
 
 _MAX_ITERATIONS = 20
+_MAX_TOOL_CALLS = 40  # includes prerequisite runs
 _MAX_CONSECUTIVE_FAILURES = 3
 _MAX_PREREQ_DEPTH = 4
 
@@ -174,6 +177,7 @@ class CyberAgent:
         all_findings: list = []
         consecutive_failures = 0
         successful_runs = 0  # tools that actually ran (success or zero_results)
+        guard = LoopGuard(max_iterations=_MAX_ITERATIONS, max_tool_calls=_MAX_TOOL_CALLS)
 
         for iteration in range(_MAX_ITERATIONS):
             ctx = self._memory.get_planning_context(max_tokens=2000, engagement_id=engagement_id)
@@ -206,10 +210,6 @@ class CyberAgent:
                 break
 
             tool_name = choice.get("tool", "")
-            tool_options = choice.get("options", {})
-            tool_options["engagement_id"] = engagement_id
-
-            logger.info("[CyberAgent] → %s %s", tool_name, json.dumps(tool_options, default=str)[:120])
 
             # Map tool name to a capability the ExecutionEngine can run
             cap_id = self._tool_to_capability(tool_name)
@@ -223,12 +223,40 @@ class CyberAgent:
                     break
                 continue
 
+            # The proposal contract: options outside the capability's allowlist
+            # (and anything reaching for scope/approval/policy/limits) are rejected.
+            try:
+                tool_options = validate_llm_options(cap_id, choice.get("options", {}))
+            except TaskContractError as exc:
+                consecutive_failures += 1
+                logger.warning(
+                    "[CyberAgent] Rejected proposal for %s%s: %s (failure %d/%d)",
+                    cap_id, " (authority attempt)" if exc.authority else "", exc,
+                    consecutive_failures, _MAX_CONSECUTIVE_FAILURES,
+                )
+                report.tool_calls.append(f"{cap_id}:rejected")
+                if consecutive_failures >= _MAX_CONSECUTIVE_FAILURES:
+                    break
+                continue
+
+            logger.info("[CyberAgent] → %s %s", cap_id, json.dumps(tool_options, default=str)[:120])
+
             ctx_args = (engagement, target_type, objective, engagement_id)
-            result = await self._execute_capability(cap_id, tool_options, *ctx_args)
+            result = await self._execute_capability(cap_id, tool_options, *ctx_args, guard=guard)
             if result.status == "prereq_blocked":
                 # Schedule the missing prerequisite capabilities first, then retry once.
-                if await self._ensure_prereqs(cap_id, *ctx_args, depth=0):
-                    result = await self._execute_capability(cap_id, tool_options, *ctx_args)
+                if await self._ensure_prereqs(cap_id, *ctx_args, depth=0, guard=guard):
+                    result = await self._execute_capability(cap_id, tool_options, *ctx_args, guard=guard)
+            if result.status == "loop_guard":
+                consecutive_failures += 1
+                logger.warning("[CyberAgent] %s (failure %d/%d)", result.error,
+                               consecutive_failures, _MAX_CONSECUTIVE_FAILURES)
+                if guard.stop_reason:
+                    report.summary = f"stopped: {guard.stop_reason}"
+                    break
+                if consecutive_failures >= _MAX_CONSECUTIVE_FAILURES:
+                    break
+                continue
             report.tool_calls.append(f"{cap_id}:{result.status}")
             report.iterations = iteration + 1
 
@@ -249,6 +277,8 @@ class CyberAgent:
         if report.status == "failed" and successful_runs > 0:
             report.status = "completed"  # Tools ran successfully but LLM didn't say done
             report.summary = f"Ran {len(report.tool_calls)} tools, {report.findings_count} findings"
+            if guard.stop_reason:
+                report.summary += f" (stopped: {guard.stop_reason})"
         elif report.status == "failed" and not report.summary:
             report.summary = (
                 f"No successful tool runs ({len(report.tool_calls)} attempted: "
@@ -258,12 +288,17 @@ class CyberAgent:
 
     async def _execute_capability(
         self, cap_id: str, options: dict, engagement, target_type, objective, engagement_id: str,
+        guard: LoopGuard | None = None,
     ):
         """Run one capability through the ExecutionEngine and record a successful run."""
         from redops.core.capability_registry import get_capability
 
         options = dict(options)
-        options["engagement_id"] = engagement_id
+        eng_target = str(getattr(engagement, "target", "") or "")
+        if guard is not None:
+            refusal = guard.admit(cap_id, eng_target, options)
+            if refusal:
+                return TaskResult(task_id="", status="loop_guard", error=refusal)
         capability = get_capability(cap_id)
         task = self._planner.make_task(
             capability,
@@ -275,6 +310,8 @@ class CyberAgent:
             rationale=f"CyberAgent selected {cap_id}",
         )
         result = await self._engine.execute_task(task)
+        if guard is not None and result.status == "prereq_blocked":
+            guard.forget(cap_id, eng_target, options)  # will be retried after its prerequisites
         if result.status in USABLE_STATUSES:
             self._memory.record_capability_run(cap_id, engagement_id, status=result.status)
         for finding in result.findings:
@@ -283,6 +320,7 @@ class CyberAgent:
 
     async def _ensure_prereqs(
         self, cap_id: str, engagement, target_type, objective, engagement_id: str, depth: int,
+        guard: LoopGuard | None = None,
     ) -> bool:
         """Run every not-yet-completed prerequisite of cap_id (depth-first). True if all are satisfied."""
         from redops.core.capability_registry import CAPABILITY_REGISTRY
@@ -294,11 +332,11 @@ class CyberAgent:
         for pre in cap.requires:
             if pre in completed:
                 continue
-            if not await self._ensure_prereqs(pre, engagement, target_type, objective, engagement_id, depth + 1):
+            if not await self._ensure_prereqs(pre, engagement, target_type, objective, engagement_id, depth + 1, guard):
                 return False
             logger.info("[CyberAgent] Running prerequisite %s before %s", pre, cap_id)
             result = await self._execute_capability(
-                pre, {}, engagement, target_type, objective, engagement_id,
+                pre, {}, engagement, target_type, objective, engagement_id, guard=guard,
             )
             if result.status not in USABLE_STATUSES:
                 logger.warning("[CyberAgent] Prerequisite %s failed: %s", pre, result.error or result.status)

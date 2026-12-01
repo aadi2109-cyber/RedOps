@@ -1,6 +1,6 @@
 # 09 — Constrain agent proposals through one validated task contract
 
-Status: open
+Status: claimed
 Agent: LLM & Budget Agent
 Priority: P1
 Type: task
@@ -33,3 +33,10 @@ Coordinate with Tickets 01, 02, and 03.
 
 
 ## Comments
+
+### Progress (claude)
+- `redops/core/task_contract.py`: LLM option allowlist, `validate_task` (engine entry, status `invalid_task`), `LoopGuard`.
+- Planner `_make_task` validates LLM options for both paths and always sets `engagement_id`; graph path drops invalid suggestions, CyberAgent rejects them.
+- CyberAgent and AgentLoop use `LoopGuard` (tool-call ceiling, duplicate detection); `planner.max_tool_calls` added.
+- Tests: `tests/test_task_contract.py` (parity, rejection, ceilings, duplicate/gate-decline loop). Docs: `docs/task-contract.md`.
+- Not done: planner-side filtering stays advisory; no per-capability declared-effects field yet.
