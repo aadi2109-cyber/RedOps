@@ -1,6 +1,6 @@
 # 02 — Validate effective ports, including adapter defaults
 
-Status: open
+Status: claimed
 Agent: Security Agent
 Priority: P0
 Type: task
@@ -31,3 +31,4 @@ Ticket 01 interface alignment; do not duplicate URL validation logic.
 
 
 ## Comments
+- 2026-12-01: `Capability.default_port` declares the port adapters use when none is given; `PolicyEngine._enforce_ports` resolves it (URL target port or scheme default first), authorizes it, and writes it into `options["port"]`. Empty `ports` lists and comma strings no longer bypass or mis-parse. `ScopeGate` now uses effective ports for URLs, rejects malformed ports, handles bare IPv6 and checks CIDR targets as whole ranges. The port-scan retarget behaviour (out-of-scope request becomes the allow-list) is unchanged. Left open for review.

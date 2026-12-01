@@ -2,9 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
-import urllib.error
 import urllib.parse
-import urllib.request
 from html.parser import HTMLParser
 
 from redops.adapters.base import ToolAdapter
@@ -43,12 +41,14 @@ class _FormParser(HTMLParser):
 class FormCrawlerAdapter(ToolAdapter):
     """
     Fetches each ffuf-discovered URL, parses HTML forms and query-string params.
-    No external binary — pure urllib + html.parser.
+    No external binary: HTTP goes through the engagement's ScopedHttpClient,
+    parsing is html.parser.
     """
 
     name = "form_crawler"
     phase = "scanning"
     requires_network = True
+    uses_http_client = True
     timeout_seconds = 60
 
     _COMMON_PARAM_PATHS = [
@@ -93,17 +93,18 @@ class FormCrawlerAdapter(ToolAdapter):
 
     def _probe_url(self, url: str) -> None:
         try:
-            req = urllib.request.Request(
+            # Scope is re-checked for this URL and every redirect hop; an
+            # out-of-scope URL raises DestinationRejected before anything is sent.
+            resp = self.http().get(
                 url,
                 headers={"User-Agent": "redops-form-crawler/1.0"},
+                timeout=8, follow_redirects=True, max_body_bytes=65536,
             )
-            with urllib.request.urlopen(req, timeout=8) as resp:
-                content_type = resp.headers.get("Content-Type", "")
-                if "html" not in content_type.lower():
-                    return
-                body = resp.read(65536).decode(errors="replace")
         except Exception:
             return
+        if not resp.ok or "html" not in resp.header("content-type").lower():
+            return
+        body = resp.text()
 
         # Parse forms
         parser = _FormParser()

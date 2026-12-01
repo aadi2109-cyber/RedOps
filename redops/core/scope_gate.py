@@ -9,6 +9,18 @@ class ScopeViolation(ValueError):
     """Raised when a requested target is outside the authorized engagement scope."""
 
 
+# Ports a URL implicitly targets when it names none. Used so an omitted port can
+# never slip past a non-empty ``allowed_ports`` allow-list.
+DEFAULT_SCHEME_PORTS: dict[str, int] = {"http": 80, "https": 443}
+
+
+def effective_port(scheme: str | None, explicit_port: int | None) -> int | None:
+    """The port a connection will really use: the explicit one, else the scheme default."""
+    if explicit_port is not None:
+        return explicit_port
+    return DEFAULT_SCHEME_PORTS.get((scheme or "").lower())
+
+
 @dataclass(slots=True)
 class ScopeDefinition:
     cidr_ranges: list[str] = field(default_factory=list)
@@ -31,19 +43,70 @@ class ScopeGate:
         self._allowed_networks = [ipaddress.ip_network(item, strict=False) for item in scope.cidr_ranges]
         self._denied_networks = [ipaddress.ip_network(item, strict=False) for item in scope.denied_cidr_ranges]
 
-    def check(self, target: str, port: int | None = None) -> bool:
-        host, parsed_port = self._normalize_target(target)
-        checked_port = port if port is not None else parsed_port
-        if self.enforce_ports and self.scope.allowed_ports and checked_port is not None and checked_port not in self.scope.allowed_ports:
-            self._emit_rejected(target, f"Port {checked_port} is outside authorized scope.")
-            raise ScopeViolation(f"Port {checked_port} is outside authorized scope.")
-        if self._is_denied(host):
-            self._emit_rejected(target, f"Target {host} is explicitly denied.")
-            raise ScopeViolation(f"Target {host} is explicitly denied.")
-        if self._is_allowed_ip(host) or self._is_allowed_domain(host):
+    def check(self, target: str, port: int | None = None, *, emit: bool = True) -> bool:
+        """Raise ScopeViolation unless ``target`` (and its effective port) is in scope.
+
+        ``emit=False`` skips publishing SCOPE_REJECTED, for callers on worker
+        threads that record the decision and have it published for them.
+        """
+        reason = self.rejection_reason(target, port)
+        if reason is None:
             return True
-        self._emit_rejected(target, f"Target {host} is outside authorized scope.")
-        raise ScopeViolation(f"Target {host} is outside authorized scope.")
+        if emit:
+            self._emit_rejected(target, reason)
+        raise ScopeViolation(reason)
+
+    def rejection_reason(self, target: str, port: int | None = None) -> str | None:
+        """Why ``target`` is out of scope, or None if it is in scope. Has no side effects."""
+        network = self._as_network(target)
+        if network is not None:
+            return self._network_rejection(network)
+        try:
+            host, parsed_port = self._normalize_target(target)
+        except ScopeViolation as exc:
+            return str(exc)
+        checked_port = port if port is not None else parsed_port
+        if not self.port_allowed(checked_port):
+            return f"Port {checked_port} is outside authorized scope."
+        if self._is_denied(host):
+            return f"Target {host} is explicitly denied."
+        if self._is_allowed_ip(host) or self._is_allowed_domain(host):
+            return None
+        return f"Target {host} is outside authorized scope."
+
+    def port_allowed(self, port: int | None) -> bool:
+        """True if ``port`` may be contacted. ``None`` means "no specific port"
+        (a bare host); port-level policy for those lives in PolicyEngine."""
+        if not self.enforce_ports or not self.scope.allowed_ports or port is None:
+            return True
+        return port in self.scope.allowed_ports
+
+    def is_allowed_network(self, address) -> bool:
+        """True if an IP address falls inside an explicitly authorized CIDR range."""
+        return any(address.version == n.version and address in n for n in self._allowed_networks)
+
+    def is_denied_address(self, address) -> bool:
+        return any(address.version == n.version and address in n for n in self._denied_networks)
+
+    @staticmethod
+    def _as_network(target: str):
+        """A CIDR target (``10.0.0.0/24``) as a network, else None."""
+        if not isinstance(target, str) or "/" not in target or "://" in target:
+            return None
+        try:
+            return ipaddress.ip_network(target.strip(), strict=False)
+        except ValueError:
+            return None
+
+    def _network_rejection(self, network) -> str | None:
+        # A range is in scope only if ALL of it is: it must sit inside one
+        # authorized range and must not overlap any denied range. Checking just
+        # the network address would let 10.0.0.0/8 through a 10.0.0.0/24 scope.
+        if any(network.version == d.version and network.overlaps(d) for d in self._denied_networks):
+            return f"Range {network} overlaps a denied range."
+        if any(network.version == a.version and network.subnet_of(a) for a in self._allowed_networks):
+            return None
+        return f"Range {network} is outside authorized scope."
 
     def _emit_rejected(self, target: str, reason: str) -> None:
         if self._event_bus is None:
@@ -57,16 +120,26 @@ class ScopeGate:
         ))
 
     def _normalize_target(self, target: str) -> tuple[str, int | None]:
+        try:
+            # Bare IP literals, including unbracketed IPv6 ("::1"), which
+            # urlparse would otherwise split on the first colon.
+            return str(ipaddress.ip_address(target.strip())), None
+        except ValueError:
+            pass
         parsed = urlparse(target if "://" in target else f"//{target}", scheme="target")
+        try:
+            explicit = parsed.port
+        except ValueError:
+            raise ScopeViolation(f"Target {target!r} has a malformed port.") from None
         host = parsed.hostname or target.split(":")[0]
-        return host.lower().strip("."), parsed.port
+        return host.lower().strip("."), effective_port(parsed.scheme, explicit)
 
     def _is_allowed_ip(self, host: str) -> bool:
         try:
             candidate = ipaddress.ip_address(host)
         except ValueError:
             return False
-        return any(candidate in network for network in self._allowed_networks)
+        return self.is_allowed_network(candidate)
 
     def _is_allowed_domain(self, host: str) -> bool:
         return any(self._domain_matches(host, domain) for domain in self.scope.domains)
@@ -78,7 +151,7 @@ class ScopeGate:
             candidate = ipaddress.ip_address(host)
         except ValueError:
             return False
-        return any(candidate in network for network in self._denied_networks)
+        return self.is_denied_address(candidate)
 
     def _domain_matches(self, host: str, domain: str) -> bool:
         normalized = domain.lower().strip(".")

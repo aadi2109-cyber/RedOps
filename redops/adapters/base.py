@@ -15,6 +15,19 @@ class ToolAdapter(ABC):
     phase: str
     requires_network: bool = True
     timeout_seconds: int = 120
+    # Adapters that speak HTTP from Python set this; ExecutionEngine then hands
+    # them a ScopedHttpClient bound to the engagement's scope before execute().
+    uses_http_client: bool = False
+    http_client = None
+
+    def http(self):
+        """The scope-checked HTTP client for this run. Fails closed if none was attached."""
+        if self.http_client is None:
+            raise ScopeViolationError(
+                f"{getattr(self, 'name', type(self).__name__)}: no scope-aware HTTP client attached; "
+                "engagement HTTP traffic must go through ExecutionEngine"
+            )
+        return self.http_client
 
     @abstractmethod
     def prepare(self) -> None:

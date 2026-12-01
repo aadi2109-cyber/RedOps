@@ -52,6 +52,7 @@ CAPABILITY_REGISTRY: dict[str, Capability] = {
         opsec_min="CAUTIOUS", noise_level="MEDIUM",
         parallelisable=True, idempotent=False,
         estimated_duration_s=120,
+        default_port=80,
     ),
     "web_param_discovery": Capability(
         id="web_param_discovery", name="Web Parameter Discovery", phase="scanning",
@@ -62,6 +63,7 @@ CAPABILITY_REGISTRY: dict[str, Capability] = {
         opsec_min="CAUTIOUS", noise_level="LOW",
         parallelisable=True, idempotent=True,
         estimated_duration_s=30,
+        default_port=80,
     ),
     "vuln_scan": Capability(
         id="vuln_scan", name="Vulnerability Scan", phase="vuln_analysis",
@@ -72,6 +74,7 @@ CAPABILITY_REGISTRY: dict[str, Capability] = {
         opsec_min="CAUTIOUS", noise_level="HIGH",
         parallelisable=True, idempotent=False,
         estimated_duration_s=180,
+        default_port=80,
     ),
     "web_vuln_scan": Capability(
         id="web_vuln_scan", name="Web Vulnerability Scan", phase="vuln_analysis",
@@ -82,6 +85,7 @@ CAPABILITY_REGISTRY: dict[str, Capability] = {
         opsec_min="CAUTIOUS", noise_level="HIGH",
         parallelisable=True, idempotent=False,
         estimated_duration_s=120,
+        default_port=80,
     ),
     "cve_correlation": Capability(
         id="cve_correlation", name="CVE Correlation", phase="vuln_analysis",
@@ -102,6 +106,7 @@ CAPABILITY_REGISTRY: dict[str, Capability] = {
         opsec_min="NORMAL", noise_level="HIGH",
         parallelisable=False, idempotent=False,
         estimated_duration_s=300,
+        default_port=80,
     ),
     "post_exploitation": Capability(
         id="post_exploitation", name="Post Exploitation", phase="post_exploitation",

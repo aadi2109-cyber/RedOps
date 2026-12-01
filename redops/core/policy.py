@@ -13,10 +13,12 @@ emits (chosen capability, suggested options) is trusted to satisfy a safety chec
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
 from redops.core.capability_registry import CAPABILITY_REGISTRY, get_capability
 from redops.core.opsec import OPSEC_LEVELS
 from redops.core.option_schemas import sanitize_options
+from redops.core.scope_gate import effective_port
 
 # Phases that ALWAYS require explicit operator approval, regardless of runbook.
 # The runbook's own `gates` list is added on top of these at evaluation time.
@@ -184,18 +186,59 @@ class PolicyEngine:
             opts["ports"] = ",".join(str(p) for p in final)
             return True, ""
 
-        if isinstance(opts.get("ports"), list):
-            filtered = [int(p) for p in opts["ports"] if self._as_int(p) in allowed]
+        ports = opts.get("ports")
+        if isinstance(ports, str):
+            # "80,443" — adapters iterate this, so a string would be read per character.
+            parsed = [self._as_int(p) for p in ports.split(",") if p.strip()]
+            if any(p < 0 for p in parsed):
+                return False, f"{cap_id}: malformed ports {ports!r}"
+            ports = opts["ports"] = parsed
+        if isinstance(ports, (list, tuple)) and ports:
+            filtered = [int(p) for p in ports if self._as_int(p) in allowed]
             opts["ports"] = filtered
             if not filtered:
                 return False, f"{cap_id}: no in-scope ports (allowed={sorted(allowed)})"
             return True, ""
+        if ports is not None and not ports:
+            opts.pop("ports")  # empty list == "not specified"; adapters fall back to `port`
 
         if opts.get("port") is not None:
             if self._as_int(opts["port"]) not in allowed:
                 return False, f"{cap_id}: port {opts['port']} out of scope (allowed={sorted(allowed)})"
+            return True, ""
 
+        # No port named. Resolve the port the adapter would actually use and
+        # authorize THAT, writing it into the options so the adapter can't pick
+        # a different default after this check.
+        effective = self._effective_default_port(task, cap_id)
+        if effective is None:
+            return True, ""
+        if effective < 0:
+            return False, f"{cap_id}: target {getattr(task, 'target', '')!r} has a malformed port"
+        if effective not in allowed:
+            return False, (
+                f"{cap_id}: effective port {effective} out of scope (allowed={sorted(allowed)})"
+            )
+        opts["port"] = effective
         return True, ""
+
+    @staticmethod
+    def _effective_default_port(task, cap_id: str) -> int | None:
+        """Port a task with no port option will hit: the URL target's (explicit or
+        scheme default), else the capability's declared default. -1 = malformed."""
+        target = getattr(task, "target", "") or ""
+        if isinstance(target, str) and "://" in target:
+            parts = urlsplit(target)
+            try:
+                port = effective_port(parts.scheme, parts.port)
+            except ValueError:
+                return -1
+            if port is not None:
+                return port
+        try:
+            return get_capability(cap_id).default_port
+        except KeyError:
+            return None
 
     def _check_opsec(self, cap) -> tuple[bool, str]:
         level = getattr(self._runbook, "opsec_level", "NORMAL") or "NORMAL"

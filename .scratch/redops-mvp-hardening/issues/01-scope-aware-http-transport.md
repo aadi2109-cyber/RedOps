@@ -1,6 +1,6 @@
 # 01 — Implement one scope-aware HTTP transport
 
-Status: open
+Status: claimed
 Agent: Security Agent
 Priority: P0
 Type: task
@@ -36,3 +36,4 @@ Coordinate interface with Ticket 02. This is a defensive authorization boundary;
 
 
 ## Comments
+- 2026-12-01: Implemented in `redops/core/scope_aware_http.py` (`ScopedHttpClient`). ExecutionEngine attaches one per task to adapters that set `uses_http_client`; `form_crawler` and `owasp_checker` migrated. Per-request decisions are published after the adapter returns (`SCOPE_REJECTED` / new `HTTP_REQUEST_AUTHORIZED`) and rejections go to the ledger, with userinfo and query values redacted. The connection is pinned to the validated IP (no DNS rebinding). `nvd_cve` still uses urllib directly: it only calls the public NVD API, and `tests/test_scope_aware_http.py` allow-lists it explicitly. Ticket 03 note: `ScopedHttpClient` has per-request timeouts but no cancellation hook yet. Left open for review.
