@@ -247,6 +247,8 @@ class BudgetService:
             "prompt_tokens": p_tok, "completion_tokens": c_tok, "total_tokens": p_tok + c_tok,
             "latency_ms": latency, "estimated_cost_usd": record.estimated_cost_usd,
             "price_known": ticket.price_known, "billable": ticket.billable,
+            # a failed call says why, so the operator sees the cause, not "call done"
+            **({"error": _error_text(error)} if error is not None or result is None else {}),
         }, ticket.engagement_id)
         if warn_now:
             logger.warning("[Budget] warning threshold $%.2f reached (spent $%.4f)",
@@ -291,3 +293,10 @@ class BudgetedProvider:
 
     def __getattr__(self, name):
         return getattr(self._inner, name)
+
+
+def _error_text(error: BaseException | None) -> str:
+    if error is None:
+        return "no result"
+    msg = str(error).strip()
+    return f"{type(error).__name__}: {msg}"[:200] if msg else type(error).__name__
