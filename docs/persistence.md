@@ -8,7 +8,7 @@ backup and restore.
 | Store | Path setting | Opened by | Contents | Owner |
 |---|---|---|---|---|
 | `engagement` | `database_path` (`redops.sqlite3`) | peewee (`models/engagement.py`), `CostTracker` (via `BudgetService`) | `engagementrecord`, `findingrecord`, `phaseexecutionrecord`, `llm_call_records` | runtime / budget |
-| `kernel` | `memory.sqlite_path` (`./data/engagement.db`) | `FactStore` (shared connection also used by `EvidenceStore`, `ReplayLog`); `AssetStore` opens its own connection for `k_assets` | `mm_*`, `k_facts`, `k_evidence`, `k_replay`, `k_relations`, `k_workflow`, `k_assets` | engine / agent loop / `asset_analyzer` |
+| `kernel` | `memory.sqlite_path` (`./data/engagement.db`) | `FactStore` (shared connection also used by `EvidenceStore`, `ReplayLog`); `AssetStore` opens its own connection for `k_assets`; `TrafficStateStore` for the traffic tables | `mm_*`, `k_facts`, `k_evidence`, `k_replay`, `k_relations`, `k_workflow`, `k_assets`, `k_endpoints`, `k_traffic_state`, `k_traffic_seen`, `k_traffic_reported` | engine / agent loop / `asset_analyzer` / `traffic_analyzer` |
 | asset files | `REDOPS_ASSET_DIR` (`./data/assets`) | `AssetStore` | masked, content-addressed JS/CSS/HTML per engagement (see docs/traffic-analyzer.md) | `asset_analyzer` |
 | audit ledger | `operator_log_path` | `Ledger` (JSONL, hash chain) | tamper-evident operation log | engine (`verify-ledger`) |
 

@@ -90,10 +90,11 @@ CAPABILITY_REGISTRY: dict[str, Capability] = {
     "http_traffic_analysis": Capability(
         id="http_traffic_analysis", name="HTTP Traffic Analysis", phase="vuln_analysis",
         input_type="capture", output_type="finding_list",
-        finding_types=["web_vulnerability"],
+        finding_types=["web_vulnerability", "idor_candidate", "access_control_issue", "ssrf_candidate"],
         requires=[], enables=[],
         target_types=["domain", "ip", "url"],
         # Reads traffic already captured by a proxy; sends nothing to the target.
+        # IDOR / access-control / SSRF results are passive candidates, not confirmed.
         opsec_min="SILENT", noise_level="LOW",
         parallelisable=True, idempotent=True,
         estimated_duration_s=30,

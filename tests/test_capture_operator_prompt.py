@@ -3,6 +3,7 @@ capture is silent: CaptureSilent event, OperatorInputBroker, engine wait, CLI an
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 import json
 import os
 import pathlib
@@ -12,6 +13,7 @@ import time
 import unittest
 from unittest import mock
 
+from redops.core.endpoint_model import TrafficStateStore
 from redops.adapters.scanning.traffic_analyzer import TrafficAnalyzerAdapter
 from redops.core import events as E
 from redops.core.event_bus import EventBus
@@ -110,7 +112,7 @@ class TestRunbookChains(unittest.TestCase):
 
 class TestAdapterSilence(_CaptureDir):
     def adapter(self, threshold=0.0, poll=0.01):
-        return TrafficAnalyzerAdapter(silence_threshold_s=threshold, poll_interval_s=poll)
+        return TrafficAnalyzerAdapter(silence_threshold_s=threshold, poll_interval_s=poll, watch_s=0)
 
     def test_not_configured(self):
         with self.assertRaises(CaptureSilent) as ctx:
@@ -136,7 +138,7 @@ class TestAdapterSilence(_CaptureDir):
                                             "REDOPS_CAIDO_TOKEN": "tok-secret"})
 
     def test_caido_polled_until_the_silence_threshold(self):
-        with self.caido_env(), mock.patch.object(CaidoSource, "fetch", return_value=[]) as fetch:
+        with self.caido_env(), mock.patch.object(CaidoSource, "fetch_since", return_value=([], None)) as fetch:
             started = time.monotonic()
             with self.assertRaises(CaptureSilent) as ctx:
                 self.adapter(threshold=0.2, poll=0.05).execute("app.test", {})
@@ -150,7 +152,7 @@ class TestAdapterSilence(_CaptureDir):
     def test_caido_traffic_arriving_during_the_wait_is_analyzed(self):
         from redops.core.traffic_analysis import Exchange
         hit = Exchange("GET", "https://app.test/", 200, [], [("Server", "nginx/1.18.0")])
-        with self.caido_env(), mock.patch.object(CaidoSource, "fetch", side_effect=[[], [], [hit]]):
+        with self.caido_env(), mock.patch.object(CaidoSource, "fetch_since", side_effect=[([], None), ([], None), ([hit], "c1")]):
             a = self.adapter(threshold=5, poll=0.01)
             proc = a.execute("app.test", {})
         self.assertIn("server_version_disclosure", a.capture_stdout(proc))
@@ -162,7 +164,7 @@ class TestAdapterSilence(_CaptureDir):
         self.assertEqual(ctx.exception.reason, SOURCE_ERROR)
 
     def test_cancel_stops_the_wait(self):
-        with self.caido_env(), mock.patch.object(CaidoSource, "fetch", return_value=[]):
+        with self.caido_env(), mock.patch.object(CaidoSource, "fetch_since", return_value=([], None)):
             a = self.adapter(threshold=30, poll=5)
             a.cancel_token = CancelToken()
             threading.Timer(0.1, a.cancel_token.cancel, args=("user",)).start()
@@ -263,7 +265,10 @@ class TestEngine(_CaptureDir):
         self.bus = EventBus.get_instance()
         self.audit = _Audit(self.dir / "ledger.jsonl")
         self.broker = OperatorInputBroker(self.bus, audit=self.audit)
-        self.adapter = TrafficAnalyzerAdapter(silence_threshold_s=0, poll_interval_s=0.01)
+        db = str(self.dir / "state.db")
+        self.adapter = TrafficAnalyzerAdapter(
+            silence_threshold_s=0, poll_interval_s=0.01, watch_s=0,
+            state_factory=lambda: TrafficStateStore(sqlite3.connect(db, isolation_level=None, check_same_thread=False)))
         self.engine = ExecutionEngine(ScopeGate(ScopeDefinition(domains=["app.test"])), _Registry(self.adapter),
                                       self.bus, ledger=self.audit, operator_input=self.broker)
         self.events = []

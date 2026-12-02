@@ -26,7 +26,7 @@ The analyzer never records a quiet failure when it has nothing to analyze. It ra
 | `not_configured` | No HAR file and no `REDOPS_CAIDO_URL`. Asked at once. |
 | `no_traffic_for_target` | Caido has no request for the target after the silence threshold (polling it meanwhile), or the HAR file has none. |
 | `source_error` | Caido unreachable or refusing the token, or the HAR file is unreadable. Asked at once. |
-| `no_new_traffic` | Reserved for continuous polling (reads only requests newer than its cursor). |
+| `no_new_traffic` | Caido has nothing newer than the saved cursor for the silence threshold, or every request in an imported HAR file was already analyzed in this engagement. |
 
 The options are **wait** (poll the capture again for another threshold window), **import a HAR file** (path resolved inside `REDOPS_CAPTURE_DIR`; the analyzer re-runs on it), **skip** the analyzer for this run, or **abort** the engagement. Only the task that asked waits; it waits until the operator answers, the engagement is cancelled or aborted, or the engine shuts down. Nothing is skipped on the engine's own decision.
 
@@ -85,9 +85,38 @@ Findings carry masked snippets only (offsets are mapped onto the masked text, so
 
 **Limits.** Analysis is regex plus a light statement tokenizer, not a JavaScript parser: DOM XSS findings are candidates (confidence LOW) and flows longer than one variable hop, or across files, are missed. Minified bundles report line 1. Brotli-encoded responses are skipped (as in the traffic analyzer). Extracted endpoints are stored in the index for the endpoint model (workstream 2) but are not yet fed to `web_param_discovery`. Large bodies are read from the `requests` query's `raw` field; Caido's separate body download is not used. Neither source has been run against a real `caido-cli` instance or real application traffic; the Caido path is tested against a local fake GraphQL server only.
 
+## Continuous analysis and the endpoint model
+
+A task is finite, so "continuous" is repeated short runs that resume where the last one stopped.
+
+- **Incremental reads.** With Caido, `CaidoSource.fetch_since(host, cursor)` reads only requests after the saved GraphQL cursor. The cursor, the ids of analyzed requests (Caido's request id, or a hash of a HAR entry) and the keys of findings already reported are saved per engagement in one transaction (`k_traffic_state`, `k_traffic_seen`, `k_traffic_reported`). A restart does not reprocess requests or report a finding twice. A cursor Caido rejects is retried once from the start; the seen ids stop double counting.
+- **Watching.** Before any new request arrives the run waits the silence threshold, then asks the operator (`no_traffic_for_target` the first time, `no_new_traffic` once there is history). Once traffic flows it keeps polling until the capture has been silent for the threshold or `REDOPS_CAPTURE_WATCH_S` (default 600 s) has passed, then reports and ends. Re-running it (a runbook re-run, or the operator choosing wait) continues from the cursor.
+- **Endpoint model** (`core/endpoint_model.py`, table `k_endpoints`). One entry per `method + host + normalized path` (`/users/123` becomes `/users/{id}`): parameters (location, name, value shapes such as numeric, uuid, url, email, boolean), which identities called it with which status codes, and per object id which identities got which status and a hash of the response. Values are never stored: object ids and response bodies are kept as short HMAC hashes with a random per-engagement salt. The model is bounded (5,000 endpoints, 500 objects and 64 parameters per endpoint).
+- **Identities.** `identities.json` in the capture directory (or `REDOPS_TRAFFIC_IDENTITIES`, which must also be inside it) names two or more identities by credential, for example `{"identities": [{"name": "userA", "bearer": "<token>"}, {"name": "userB", "cookie": "sessionid=<value>"}, {"name": "admin", "role": "admin", "basic": "<base64>"}]}`; `api_key` is `"<header>:<value>"`. Credentials are hashed when the file is read and are not kept. Requests are matched by credential hash. Without the file, or with unmatched credentials, every distinct credential becomes an unlabelled `cred:<hash>` identity and results are low confidence. A bad file is ignored with a warning, never fatal. The LLM cannot set it.
+
+### Detections (all passive candidates)
+
+Findings carry `confidence` (LOW, MEDIUM, HIGH) and `needs_confirmation: true`; the report marks them "passive candidate". Evidence holds parameter names, identity labels, statuses, value shapes and hashes, never a value, credential or token, and URLs name the route (`/orders/{id}`), not an object.
+
+| Type | Check | What it looks for |
+|---|---|---|
+| `idor_candidate` | `idor_cross_identity` | Two non-admin named identities got 2xx for the same object id (HIGH when the responses match). Unlabelled credentials give LOW. |
+| `idor_candidate` | `idor_object_enumeration` | One identity (or none) read 5 or more different objects on one endpoint. LOW. |
+| `access_control_issue` | `unauthenticated_access` | 2xx without credentials on an endpoint that answers 401/403 to other requests. |
+| `access_control_issue` | `admin_route_unauthenticated`, `admin_route_low_privilege` | `/admin`, `/internal`, `/manage`, `/actuator` and similar answered 2xx without credentials, or to a named non-admin identity. |
+| `access_control_issue` | `inconsistent_authorization`, `method_override_header`, `role_field_in_request` | Same-role identities get different answers; `X-HTTP-Method-Override`; `role`, `isAdmin`, `user_id` and similar fields in write requests (mass assignment). |
+| `ssrf_candidate` | `ssrf_parameter` | A parameter whose value is a URL, host or IP, named like `url`, `callback`, `webhook`, `image`, `host`; HIGH severity for cloud metadata addresses, loopback/private addresses and `file://`, `gopher://` and similar schemes. |
+| `web_vulnerability` | `open_redirect`, `jwt_alg_none`, `jwt_without_expiry`, `missing_csrf_protection`, `graphql_introspection_enabled`, `forwarded_host_reflected` | Redirect to a host given in a parameter; unsigned or non-expiring JWTs; state-changing cookie-authenticated requests with no CSRF token (not when every cookie is SameSite Lax/Strict in the capture); an introspection query answered with a schema; `X-Forwarded-Host` reflected. |
+
+IDOR and access-control results come from what the capture happens to hold: a missing request is not evidence of a missing flaw, and a finding is not proof of one.
+
 ## Not done yet
 
-- One-shot: each run reads a snapshot of the capture. Continuous polling with a saved cursor (and the `no_new_traffic` reason) is the next workstream.
+- **Nothing is confirmed.** There is no request replay, so an IDOR, access-control or SSRF candidate stays a candidate. Replaying a modified request would go through the scoped HTTP client and the exploitation gate and is a separate piece of work.
+- **Not run against real traffic.** The checks are tested on synthetic exchanges and a local fake Caido, and the thresholds (enumeration at 5 objects, the admin-route and SSRF name lists) are untuned. Expect false positives on real applications, especially `inconsistent_authorization`, `missing_csrf_protection` and HTML-only admin routes, and misses where ids are opaque or the app uses non-standard auth headers or POST-body RPC.
+- Path normalization treats numeric, UUID, long hex and token-like segments as ids; slugs are not recognised, so `/posts/my-title` is its own endpoint.
+- Identity matching reads `Authorization`, common API-key headers and session-like cookies only.
+- The endpoint model grows with the capture; `TrafficStateStore.delete_engagement` exists but no command calls it yet.
 - Not verified against a real `caido-cli`: the Caido path is tested against a fake GraphQL server built from Caido's published schema.
 - RedOps does not start, stop or configure Caido, and does not route its own scanners through it.
 - No request replay or active tests; this is analysis only.

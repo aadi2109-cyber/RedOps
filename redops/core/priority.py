@@ -15,6 +15,10 @@ EXPLOITABILITY = {
     "vulnerability": 0.8,
     "credential": 0.9,
     "exposed_secret": 0.9,
+    # Passive candidates from traffic analysis (not confirmed by a request of ours).
+    "idor_candidate": 0.7,
+    "access_control_issue": 0.7,
+    "ssrf_candidate": 0.6,
     "web_form": 0.6,
     "web_param": 0.6,
     "web_path": 0.3,

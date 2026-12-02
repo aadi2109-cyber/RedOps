@@ -21,6 +21,7 @@ No test needs external network access, external tools (`nmap`, `ffuf`, ...), an 
 | Operator preview, confirmation, approvals, status | `test_operator_view.py` |
 | Whole engagement: preview, confirm, approve, run, evidence, report, replay | `test_e2e_fixture.py` |
 | Passive traffic analysis: HAR/Caido sources, capture-dir confinement, target-only findings, no secrets or tokens in output | `test_traffic_analyzer.py` |
+| Continuous traffic analysis: endpoint model, identities, IDOR / access-control / SSRF candidates, Caido cursor, no double reporting, no values or credentials stored | `test_traffic_access.py` |
 | Client asset store and analysis: masking at rest, versions and caps, third-party index without bodies, client-side checks, no secrets in findings or on disk | `test_asset_store.py` |
 
 ## The end-to-end fixture

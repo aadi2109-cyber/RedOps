@@ -31,6 +31,8 @@ class Exchange:
     response_headers: Headers = field(default_factory=list)
     request_body: str = ""
     response_body: str = ""
+    # The proxy's own id for the request (Caido), used to skip exchanges already analyzed.
+    source_id: str = ""
 
     @property
     def host(self) -> str:
@@ -229,12 +231,9 @@ _CHECKS = (_check_headers, _check_disclosure, _check_cookies, _check_cors,
            _check_url_secrets, _check_cleartext, _check_response_secrets, _check_errors)
 
 
-def analyze(exchanges: list[Exchange], target_host: str) -> tuple[list[dict], dict]:
-    """Run every passive check. Returns (deduplicated findings, summary counts).
-
-    Only exchanges whose host is the target or one of its subdomains are
-    analyzed; everything else is counted as skipped and never reported on.
-    """
+def analyze_keyed(exchanges: list[Exchange], target_host: str) -> tuple[dict[tuple, dict], dict]:
+    """Like ``analyze`` but keeps each finding's deduplication key, so a caller that
+    analyzes a capture in increments can tell a finding it already reported."""
     found: dict[tuple, dict] = {}
     analyzed = skipped = 0
     for ex in exchanges:
@@ -244,9 +243,24 @@ def analyze(exchanges: list[Exchange], target_host: str) -> tuple[list[dict], di
         analyzed += 1
         for check in _CHECKS:
             for key, finding in check(ex):
-                if key in found:
-                    found[key]["occurrences"] = found[key].get("occurrences", 1) + 1
-                else:
-                    finding["occurrences"] = 1
-                    found[key] = finding
-    return list(found.values()), {"analyzed": analyzed, "skipped_out_of_target": skipped}
+                merge_finding(found, key, finding)
+    return found, {"analyzed": analyzed, "skipped_out_of_target": skipped}
+
+
+def merge_finding(found: dict[tuple, dict], key: tuple, finding: dict) -> None:
+    """Add ``finding`` under ``key``, or count one more occurrence of the one already there."""
+    if key in found:
+        found[key]["occurrences"] = found[key].get("occurrences", 1) + 1
+    else:
+        finding["occurrences"] = 1
+        found[key] = finding
+
+
+def analyze(exchanges: list[Exchange], target_host: str) -> tuple[list[dict], dict]:
+    """Run every passive check. Returns (deduplicated findings, summary counts).
+
+    Only exchanges whose host is the target or one of its subdomains are
+    analyzed; everything else is counted as skipped and never reported on.
+    """
+    found, summary = analyze_keyed(exchanges, target_host)
+    return list(found.values()), summary
