@@ -26,6 +26,7 @@ KNOWN_TOOLS: dict[str, ToolSpec] = {
     "dnsx":      ToolSpec("dnsx",      ["-version"]),
     "rustscan":  ToolSpec("rustscan",  ["--version"]),
     "nmap":      ToolSpec("nmap",      ["--version"]),
+    "nmap_discovery": ToolSpec("nmap", ["--version"]),   # host_discovery uses the nmap binary
     "ffuf":      ToolSpec("ffuf",      ["-V"]),
     "nuclei":    ToolSpec("nuclei",    ["-version"]),
     "nikto":     ToolSpec("nikto",     ["-Version"]),
