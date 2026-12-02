@@ -440,7 +440,8 @@ class CyberAgent:
             done = set(self._memory.get_completed_capabilities(engagement_id))
         except Exception:
             done = set()
-        pending, unavailable = [], []
+        pending: list[str] = []
+        unavailable: list[str] = []
         for cap in caps:
             if cap in done:
                 continue
