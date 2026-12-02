@@ -162,6 +162,10 @@ class ObjectiveReport:
 _FIXED_OBJECTIVE_CAPABILITIES = frozenset({"http_traffic_analysis", "client_asset_analysis"})
 
 
+class _ProviderThrottled(Exception):
+    """The provider is rate limiting or out of quota: retrying at once only makes it worse."""
+
+
 class CyberAgent:
     """
     LLM-in-the-loop agent that runs tools until an objective is complete.
@@ -276,6 +280,11 @@ class CyberAgent:
                 report.summary = f"stopped: LLM budget exhausted ({exc.reason})"
                 logger.error("[CyberAgent] %s: %s", obj_id, report.summary)
                 budget_stop = True
+                break
+            except _ProviderThrottled as exc:
+                report.summary = f"stopped: LLM provider throttled ({exc})"
+                logger.error("[CyberAgent] %s: %s", obj_id, report.summary)
+                budget_stop = True  # same handling: keep what ran, name the reason
                 break
             if choice is None:
                 feedback = (
@@ -621,6 +630,8 @@ class CyberAgent:
             try:
                 result = provider.complete(prompt, decision.model, options)
             except LLMTransportError as exc:
+                if exc.kind in ("rate_limit", "quota"):
+                    raise _ProviderThrottled(_one_line(exc)) from exc
                 result = self._fallback_to_local(exc, prompt, options)
             choice, error = self._parse_choice_checked(result.text)
             if choice is None:
@@ -628,7 +639,7 @@ class CyberAgent:
                 logger.warning("[CyberAgent] Unusable LLM reply (%s): %s", error, snippet)
                 error = f"{error}; reply was: {snippet}"
             return choice, error
-        except BudgetExceeded:
+        except (BudgetExceeded, _ProviderThrottled):
             raise  # not a transient failure: run_objective stops the objective
         except LLMTransportError as exc:
             logger.warning("[CyberAgent] LLM unreachable (%s), no choice this iteration: %s", exc.kind, exc)

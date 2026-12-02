@@ -39,15 +39,20 @@ class LLMTransportError(RuntimeError):
     """A provider call failed before a usable response arrived.
 
     ``kind`` is one of ``dns`` (name resolution), ``connect`` (refused or
-    unreachable), ``timeout``, ``http`` (non-2xx) or ``transport`` (other).
-    Only ``dns``, ``connect`` and ``timeout`` are transient and retryable.
+    unreachable), ``timeout``, ``http`` (non-2xx), ``rate_limit`` (HTTP 429: too many
+    requests per minute), ``quota`` (HTTP 429: a daily or account cap is spent; waiting
+    a minute will not help) or ``transport`` (other).
+    Only ``dns``, ``connect`` and ``timeout`` are transient and retryable here;
+    ``rate_limit`` is retried by the provider itself, after the server's Retry-After.
+    ``retry_after`` is the wait in seconds the server asked for, when it said.
     """
 
     RETRYABLE_KINDS = frozenset({"dns", "connect", "timeout"})
 
-    def __init__(self, kind: str, message: str) -> None:
+    def __init__(self, kind: str, message: str, retry_after: float | None = None) -> None:
         super().__init__(message)
         self.kind = kind
+        self.retry_after = retry_after
 
     @property
     def retryable(self) -> bool:
