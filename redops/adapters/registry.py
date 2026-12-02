@@ -11,6 +11,7 @@ from redops.adapters.recon.dnsx import DnsxAdapter
 # installed and nmap is the fallback (import order does not matter).
 from redops.adapters.scanning.rustscan import RustscanAdapter
 from redops.adapters.scanning.nmap import NmapAdapter
+from redops.adapters.scanning.nmap_discovery import NmapDiscoveryAdapter
 from redops.adapters.scanning.ffuf import FfufAdapter
 from redops.adapters.scanning.nuclei import NucleiAdapter
 from redops.adapters.scanning.nvd_cve import NvdCveAdapter
@@ -28,6 +29,7 @@ ADAPTER_REGISTRY: dict[str, dict[str, type]] = {
     "scanning": {
         "rustscan": RustscanAdapter,
         "nmap": NmapAdapter,
+        "nmap_discovery": NmapDiscoveryAdapter,
         "ffuf": FfufAdapter,
         "nuclei": NucleiAdapter,
     },
