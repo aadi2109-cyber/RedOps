@@ -161,6 +161,31 @@ def _effective_ports(cap, allowed: list[int], enforce: bool) -> tuple[str, str]:
         " unless the planner picks an allowed port")
 
 
+def phase_capabilities(runbook, target: str) -> dict:
+    """phase -> capabilities the runbook can run against this target, in kill-chain order.
+
+    A phase with no capability for the target type (recon on an IP, for example) is left
+    out. The plan and the TUI's kill chain both use this, so they show the same stages."""
+    allowed_for_target = TARGET_CAPABILITY_MAP.get(detect_target_type(target), [])
+    opsec_idx = OPSEC_LEVELS.index(runbook.opsec_level)
+    out: dict = {}
+    for phase in runbook.phases:
+        caps = [cap for cap in CAPABILITY_REGISTRY.values()
+                if cap.phase == phase and cap.id not in runbook.excluded_capabilities
+                and cap.id in allowed_for_target and OPSEC_LEVELS.index(cap.opsec_min) <= opsec_idx]
+        if caps:
+            out[phase] = caps
+    return out
+
+
+def planned_stages(runbook, target: str) -> tuple[list[str], list[str]]:
+    """(phases, gated phases) this runbook will actually have against ``target``: the same
+    stages and gates the preflight plan shows."""
+    phases = list(phase_capabilities(runbook, target))
+    gated = set(GATED_PHASES) | set(runbook.gates or [])
+    return phases, [p for p in phases if p in gated]
+
+
 def build_preflight(*, target: str, scope_definition, runbook, settings=None,
                     enforce_ports: bool = True) -> PreflightPlan:
     """Describe what ``runbook`` will do against ``target`` within ``scope_definition``."""
@@ -169,25 +194,18 @@ def build_preflight(*, target: str, scope_definition, runbook, settings=None,
     gate = ScopeGate(scope_definition, enforce_ports=enforce_ports)
     rejection = gate.rejection_reason(target)
     gated = set(GATED_PHASES) | set(runbook.gates or [])
-    opsec_idx = OPSEC_LEVELS.index(runbook.opsec_level)
-    allowed_for_target = TARGET_CAPABILITY_MAP.get(target_type, [])
     allowed_ports = sorted(scope_definition.allowed_ports or [])
 
     phases: list[PhasePlan] = []
-    for phase in runbook.phases:
+    for phase, caps in phase_capabilities(runbook, target).items():
         plan = PhasePlan(phase=phase, gated=phase in gated, active=False)
-        for cap in CAPABILITY_REGISTRY.values():
-            if (cap.phase != phase or cap.id in runbook.excluded_capabilities
-                    or cap.id not in allowed_for_target
-                    or OPSEC_LEVELS.index(cap.opsec_min) > opsec_idx):
-                continue
+        for cap in caps:
             ports, blocked = _effective_ports(cap, allowed_ports, enforce_ports)
             plan.capabilities.append(CapabilityPlan(
                 id=cap.id, name=cap.name, phase=phase, active=cap.opsec_min != "SILENT",
                 noise=cap.noise_level, gated=phase in gated, ports=ports, blocked=blocked))
         plan.active = any(c.active for c in plan.capabilities)
-        if plan.capabilities:
-            phases.append(plan)
+        phases.append(plan)
 
     hosts: list[str] = []
     try:

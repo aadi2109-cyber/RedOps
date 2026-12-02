@@ -132,7 +132,8 @@ export class App implements Ctx {
     if (name === "run_finished") {
       const incomplete = data.outcome !== "complete"
       this.notify(
-        `${data.engagement_id}: ${data.status}${incomplete ? ` (${data.outcome}: ${(data.reasons ?? []).join("; ")})` : ""}`,
+        `${data.engagement_id}: ${data.status}${incomplete ? ` (${data.outcome}: ${(data.reasons ?? []).join("; ")})` : ""}` +
+          (data.report ? ` · report ${data.report}` : ""),
         incomplete ? "warn" : "info",
       )
     } else if (name === "gate") {

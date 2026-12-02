@@ -51,11 +51,12 @@ def _now() -> str:
 
 # ── event stream ────────────────────────────────────────────────────────────
 
-def describe_event(event) -> tuple[str, str, str]:
+def describe_event(event, objectives: dict[str, str] | None = None) -> tuple[str, str, str]:
     """(tag, level, text) for one event-bus event, as shown on the Stream page.
 
     level is one of ok | info | warn | error | gate | operator and drives the colour.
-    Unknown event types are shown with their raw type, never dropped.
+    Unknown event types are shown with their raw type, never dropped. ``objectives`` maps
+    objective ids to their descriptions, so objective lines say what the objective is.
     """
     from redops.core import events as E
     from redops.operator_view import classify
@@ -111,7 +112,10 @@ def describe_event(event) -> tuple[str, str, str]:
     if t in (E.LLM_ROUTED, E.LLM_COMPLETED):
         return "AGENT", "info", f"{p.get('model') or p.get('route') or 'llm'} {'call done' if t == E.LLM_COMPLETED else 'routed'}"
     if t in (E.OBJECTIVE_STARTED, E.OBJECTIVE_COMPLETED, E.OBJECTIVE_FAILED):
-        name = p.get("objective_id") or p.get("title") or p.get("name") or "?"
+        oid = str(p.get("objective_id") or "")
+        name = ((objectives or {}).get(oid) or p.get("description") or oid or p.get("title")
+                or p.get("name") or "?")
+        name = name if len(name) <= 90 else name[:89] + "…"
         failed = t == E.OBJECTIVE_FAILED or str(p.get("status", "")).upper() == "FAILED"
         if failed:
             why = f": {p['reason']}" if p.get("reason") else ""
@@ -119,7 +123,12 @@ def describe_event(event) -> tuple[str, str, str]:
         verb = "started" if t == E.OBJECTIVE_STARTED else "completed"
         return "OBJECTIVE", "info", f"{name} {verb}"
     if t == E.INVESTIGATION_COMPLETED:
-        return "INVEST", "info", f"playbook {p.get('playbook', '?')} -> {p.get('new_status', '?')}"
+        fid = str(p.get("finding_id") or "?")[:8]
+        if not p.get("playbook"):
+            return "INVEST", "info", f"finding {fid}: no playbook applies"
+        held = p.get("pending_approvals") or []
+        extra = f" · held for approval: {', '.join(held)}" if held else ""
+        return "INVEST", "info", f"finding {fid}: playbook {p['playbook']} -> {p.get('new_status', '?')}{extra}"
     if t in (E.GOAL_ACHIEVED, E.GOAL_UNACHIEVED):
         return "GOAL", "ok" if t == E.GOAL_ACHIEVED else "warn", "goal achieved" if t == E.GOAL_ACHIEVED else "goal not achieved"
     if t == E.CAPABILITY_UNAVAILABLE:
@@ -133,8 +142,10 @@ def phase_rows(phases: list[str], tasks: list[dict], pending_gates: list[dict], 
                finished: bool = False) -> list[dict]:
     """Kill-chain rows for the Cockpit, derived from task states (the runtime does not
     publish phase events). state: QUEUED | RUNNING | GATE | DONE | DECLINED | SKIPPED
-    (no task ran in the phase although a later phase, or the whole run, finished), and
-    ``incomplete`` is True when any task in the phase was partial, failed, timed out,
+    (no task ran in the phase although a later phase, or the whole run, finished).
+    ``pending_gates`` must be the gates still waiting for the operator: a gate the operator
+    already answered is never shown as GATE again. A declined phase whose tasks were only
+    blocked (none ran) is DECLINED, not DONE. ``incomplete`` is True when any task in the phase was partial, failed, timed out,
     cancelled or blocked, so a phase is never shown as cleanly done when it was not."""
     from redops.core.capability_registry import CAPABILITY_REGISTRY
 
@@ -144,7 +155,10 @@ def phase_rows(phases: list[str], tasks: list[dict], pending_gates: list[dict], 
         if cap is not None:
             by_phase.setdefault(cap.phase, []).append(t)
     gated = {str(g.get("phase")) for g in pending_gates}
-    declined = {str(a.get("phase")) for a in approvals if a.get("decision") == "declined"}
+    last_decision: dict[str, str] = {}
+    for a in approvals:
+        last_decision[str(a.get("phase"))] = str(a.get("decision"))
+    declined = {ph for ph, d in last_decision.items() if d == "declined"}
     rows = []
     for phase, ts in by_phase.items():
         kinds = [t.get("kind") for t in ts]
@@ -152,7 +166,7 @@ def phase_rows(phases: list[str], tasks: list[dict], pending_gates: list[dict], 
             state = "GATE"
         elif "running" in kinds:
             state = "RUNNING"
-        elif phase in declined and not ts:
+        elif phase in declined and not any(k == "ok" for k in kinds):
             state = "DECLINED"
         elif ts:
             state = "DONE"
@@ -190,6 +204,7 @@ class Run:
     stream: deque = field(default_factory=lambda: deque(maxlen=STREAM_LIMIT))
     seq: int = 0
     scope_denials: int = 0
+    objectives: dict[str, str] = field(default_factory=dict)   # objective id -> description
 
 
 class Bridge:
@@ -316,6 +331,7 @@ class Bridge:
         return {"engagement_id": eid}
 
     def m_snapshot(self, engagement_id: str) -> dict:
+        from redops.preflight import planned_stages
         from redops.runbooks.library import RUNBOOKS
 
         run = self.runs.get(engagement_id)
@@ -328,18 +344,26 @@ class Bridge:
             "findings": [{"priority": round(s, 3), "severity": sv, "type": ft, "title": ti, "state": st, "target": tg}
                          for s, sv, ft, ti, st, tg in findings],
             "severity_counts": sev,
+            # findings no playbook applies to were not investigated: not listed as investigations
             "investigations": [dict(zip(("finding", "playbook", "status", "steps", "awaiting"), r))
-                               for r in investigation_rows(Path(_settings().operator_log_path), engagement_id)],
+                               for r in investigation_rows(Path(_settings().operator_log_path), engagement_id)
+                               if r[1] and r[1] != "None"],
             "gates": [{"phase": g.phase, "reason": g.reason} for g in self.gates.pending(engagement_id)],
             "live": run is not None,
         }
         meta = self._meta(engagement_id)
         runbook_id = run.runbook if run else meta.get("runbook_id", "")
         rb = RUNBOOKS.get(runbook_id)
-        out.update({"target": run.target if run else meta.get("target", ""), "runbook": runbook_id,
+        target = run.target if run else meta.get("target", "")
+        # The stages and gates the plan showed for this target: phases with nothing to run
+        # for the target type are not listed, and gates include the always-gated phases.
+        stages, stage_gates = planned_stages(rb, target) if rb and target else (list(rb.phases) if rb else [], [])
+        out.update({"target": target, "runbook": runbook_id,
                     "goal": run.goal if run else meta.get("goal", ""),
                     "scope_path": run.scope_path if run else "",
-                    "runbook_gates": list(rb.gates) if rb else []})
+                    "runbook_gates": stage_gates,
+                    "report": (run.summary.get("report") or "") if run else "",
+                    "report_error": (run.summary.get("report_error") or "") if run else ""})
         if run is not None and run.state is not None:
             snap = run.state.snapshot()
             out.update({
@@ -351,7 +375,9 @@ class Bridge:
                 "budget": snap["budget"], "audit": snap["audit"], "approvals": snap["approvals"],
                 "cancel_requested": snap["cancel_requested"], "scope_denials": run.scope_denials,
                 "events": run.seq,
-                "phases": phase_rows(list(rb.phases) if rb else [], snap["tasks"], snap["pending_gates"],
+                # pending gates come from the queue the operator answers, so an answered or
+                # re-raised gate of a decided phase never shows as waiting
+                "phases": phase_rows(stages, snap["tasks"], out["gates"],
                                      snap["approvals"], finished=run.status != "running"),
             })
         else:
@@ -359,7 +385,7 @@ class Bridge:
                         "status_lines": [], "approvals": [], "cancel_requested": "", "scope_denials": 0,
                         "events": 0, "budget": None, "audit": None,
                         "phases": [{"phase": p, "state": "UNKNOWN", "tasks": 0, "incomplete": False, "problems": 0,
-                                    "started_at": "", "finished_at": ""} for p in (rb.phases if rb else [])]})
+                                    "started_at": "", "finished_at": ""} for p in stages]})
         return out
 
     def m_stream(self, engagement_id: str, after: int = 0, limit: int = 500) -> dict:
@@ -455,10 +481,12 @@ class Bridge:
                                              "reason": str(p.get("reason", ""))}})
 
     def _on_event(self, run: Run, event) -> None:
-        from redops.core.events import SCOPE_REJECTED
+        from redops.core.events import OBJECTIVE_STARTED, SCOPE_REJECTED
         if event.engagement_id not in ("", run.engagement_id):
             return
-        tag, level, text = describe_event(event)
+        if event.type == OBJECTIVE_STARTED and (event.payload or {}).get("objective_id"):
+            run.objectives[str(event.payload["objective_id"])] = str(event.payload.get("description") or "")
+        tag, level, text = describe_event(event, run.objectives)
         with self._lock:
             run.seq += 1
             if event.type == SCOPE_REJECTED:
