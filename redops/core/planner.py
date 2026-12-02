@@ -510,7 +510,10 @@ class Planner:
                 svc = ev.get("service", "")
                 ver = ev.get("version", "")
                 if svc:
-                    services.append({"service": svc, "version": ver})
+                    entry = {"service": svc, "version": ver}
+                    if ev.get("cpe"):
+                        entry["cpe"] = ev["cpe"]
+                    services.append(entry)
             options["services"] = services
 
         elif cap.id == "exploitation":
