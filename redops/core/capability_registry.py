@@ -87,6 +87,17 @@ CAPABILITY_REGISTRY: dict[str, Capability] = {
         estimated_duration_s=120,
         default_port=80,
     ),
+    "http_traffic_analysis": Capability(
+        id="http_traffic_analysis", name="HTTP Traffic Analysis", phase="vuln_analysis",
+        input_type="capture", output_type="finding_list",
+        finding_types=["web_vulnerability"],
+        requires=[], enables=[],
+        target_types=["domain", "ip", "url"],
+        # Reads traffic already captured by a proxy; sends nothing to the target.
+        opsec_min="SILENT", noise_level="LOW",
+        parallelisable=True, idempotent=True,
+        estimated_duration_s=30,
+    ),
     "cve_correlation": Capability(
         id="cve_correlation", name="CVE Correlation", phase="vuln_analysis",
         input_type="finding_list", output_type="finding_list",
@@ -135,6 +146,7 @@ TOOL_ALIASES: dict[str, str] = {
     "owasp_checker": "web_vuln_scan",
     "nuclei": "vuln_scan",
     "nvd_cve": "cve_correlation",
+    "traffic_analyzer": "http_traffic_analysis",
     "sqlmap": "exploitation",
 }
 

@@ -17,6 +17,7 @@ from redops.adapters.scanning.nuclei import NucleiAdapter
 from redops.adapters.scanning.nvd_cve import NvdCveAdapter
 from redops.adapters.scanning.form_crawler import FormCrawlerAdapter
 from redops.adapters.scanning.owasp_checker import OwaspCheckerAdapter
+from redops.adapters.scanning.traffic_analyzer import TrafficAnalyzerAdapter
 from redops.adapters.exploitation.sqlmap import SqlmapAdapter
 
 ADAPTER_REGISTRY: dict[str, dict[str, type]] = {
@@ -34,6 +35,7 @@ ADAPTER_REGISTRY: dict[str, dict[str, type]] = {
     },
     "vuln_analysis": {
         "nvd_cve": NvdCveAdapter,
+        "traffic_analyzer": TrafficAnalyzerAdapter,
     },
     "exploitation": {
         "sqlmap": SqlmapAdapter,

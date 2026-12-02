@@ -7,6 +7,7 @@ Bump `version` in `pyproject.toml` in the same commit.
 ## Unreleased
 
 ### Added
+- HTTP traffic analyzer: new passive `http_traffic_analysis` capability (adapter `traffic_analyzer`) that analyzes traffic captured by a proxy, read from a running Caido (`caido-cli`) over GraphQL or from a HAR file in the capture directory. Reports missing security headers, cookie flags, CORS misconfiguration, secrets and credentials in URLs/bodies, cleartext credentials, version disclosure and stack traces, only for the target host, without storing secret values. It sends nothing to the target and is not in any runbook chain yet. See `docs/traffic-analyzer.md`.
 - `host_discovery` now has an adapter (`nmap_discovery`, `nmap -sn`), so CIDR runbook chains can find live hosts
   before port scanning. It reports `live_host` findings and needs only the `nmap` binary.
 - CyberAgent prompt contract: the tool list now comes from the harness (runbook, target type, opsec, installed

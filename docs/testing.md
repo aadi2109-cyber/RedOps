@@ -20,6 +20,7 @@ No test needs external network access, external tools (`nmap`, `ffuf`, ...), an 
 | Budget, evidence/replay provenance, persistence, audit ledger | `test_budget.py`, `test_evidence_provenance.py`, `test_persistence.py`, `test_ledger*.py` |
 | Operator preview, confirmation, approvals, status | `test_operator_view.py` |
 | Whole engagement: preview, confirm, approve, run, evidence, report, replay | `test_e2e_fixture.py` |
+| Passive traffic analysis: HAR/Caido sources, capture-dir confinement, target-only findings, no secrets or tokens in output | `test_traffic_analyzer.py` |
 
 ## The end-to-end fixture
 
