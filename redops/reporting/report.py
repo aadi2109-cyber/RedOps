@@ -246,6 +246,9 @@ class MarkdownReporter:
             ]
             if f.cvss_score:
                 lines.append(f"- **CVSS:** {f.cvss_score}")
+            if f.evidence.get("needs_confirmation"):
+                lines.append(f"- **Confidence:** {f.evidence.get('confidence', 'LOW')} "
+                             "(passive candidate from captured traffic; not confirmed)")
             lines += ["", f"{f.description}", ""]
 
         path.write_text("\n".join(lines), encoding="utf-8")

@@ -74,6 +74,9 @@ class Settings(BaseSettings):
     # the operator is asked what to do, and how often the proxy is polled meanwhile.
     capture_silence_threshold_s: float = Field(default=120.0, ge=0)
     capture_poll_interval_s: float = Field(default=10.0, gt=0)
+    # Once traffic for the target flows, how long one run keeps watching the capture
+    # (it stops earlier when the capture is silent for the threshold above).
+    capture_watch_s: float = Field(default=600.0, ge=0)
     gated_phases: tuple[str, ...] = (
         "vulnerability_analysis",
         "exploitation",

@@ -30,6 +30,9 @@ class ToolAdapter(ABC):
     # Set by ExecutionEngine for each run: the flag (and deadline) that tells this
     # adapter to stop. Long-running work must poll it or use run_command()/http().
     cancel_token: CancelToken | None = None
+    # Set by ExecutionEngine for each run: the engagement the run belongs to, for
+    # adapters that keep per-engagement state between runs (e.g. traffic_analyzer).
+    engagement_id: str = ""
 
     @property
     def report(self) -> OperationReport:

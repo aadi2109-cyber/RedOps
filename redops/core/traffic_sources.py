@@ -241,10 +241,20 @@ class CaidoSource:
 
     def fetch(self, target_host: str, *, max_pages: int = CAIDO_MAX_PAGES) -> list[Exchange]:
         """Requests whose host contains ``target_host`` (HTTPQL ``req.host.cont``)."""
+        return self.fetch_since(target_host, None, max_pages=max_pages)[0]
+
+    def fetch_since(self, target_host: str, cursor: str | None, *,
+                    max_pages: int = CAIDO_MAX_PAGES) -> tuple[list[Exchange], str | None]:
+        """Requests for ``target_host`` after ``cursor`` (Caido's connection cursor), and
+        the cursor to resume from next time (unchanged when nothing new arrived).
+
+        Each exchange carries Caido's request id as ``source_id`` so the caller can
+        also skip requests it has already analyzed if a cursor is not honoured.
+        """
         if not _HOST_RE.match(target_host or ""):
             raise TrafficSourceError("target host contains characters that are not allowed in a filter")
         out: list[Exchange] = []
-        after = None
+        after = cursor or None
         for _ in range(max_pages):
             body = self._post({"query": _REQUESTS_QUERY, "variables": {
                 "first": CAIDO_PAGE_SIZE, "after": after,
@@ -255,14 +265,16 @@ class CaidoSource:
             conn = ((body.get("data") or {}).get("requests")) or {}
             for edge in conn.get("edges") or []:
                 try:
-                    out.append(exchange_from_caido(edge["node"]))
+                    exchange = exchange_from_caido(edge["node"])
                 except (KeyError, TypeError, ValueError):
                     continue
+                exchange.source_id = str(edge["node"].get("id") or "")[:64]
+                out.append(exchange)
             page = conn.get("pageInfo") or {}
+            after = page.get("endCursor") or after
             if not page.get("hasNextPage"):
                 break
-            after = page.get("endCursor")
-        return out
+        return out, after
 
     def fetch_assets(self, target_host: str, *, keep, body_limit: int,
                      max_pages: int = CAIDO_MAX_PAGES) -> list[Exchange]:

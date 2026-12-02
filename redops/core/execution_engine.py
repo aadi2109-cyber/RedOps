@@ -744,6 +744,7 @@ class ExecutionEngine:
         # adapter, its subprocesses and its HTTP client observe it.
         token = CancelToken(timeout=adapter.timeout_seconds)
         adapter.cancel_token = token
+        adapter.engagement_id = engagement_id
         report = adapter.reset_report() if hasattr(adapter, "reset_report") else OperationReport()
         if http_client is not None:
             http_client.cancel_token = token

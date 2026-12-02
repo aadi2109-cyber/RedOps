@@ -8,7 +8,9 @@ Stores (separate SQLite files, on purpose — see docs/persistence.md):
                                                and LLM usage (``llm_call_records``)
 ``kernel``      ``settings.memory.sqlite_path`` facts, findings JSON, capability runs,
                                                evidence, replay, relations, workflow,
-                                               client asset index (``k_assets``)
+                                               client asset index (``k_assets``),
+                                               traffic state and endpoint model
+                                               (``k_traffic_*``, ``k_endpoints``)
 
 The audit ledger is a hash-chained JSONL file (``operator_log_path``), not SQLite; it
 has its own verification (``verify-ledger``).
@@ -144,6 +146,12 @@ def _kernel_v4(conn: sqlite3.Connection) -> None:
         conn.execute(ddl)
 
 
+def _kernel_v5(conn: sqlite3.Connection) -> None:
+    from redops.core.endpoint_model import _DDL as traffic_ddl
+    for ddl in traffic_ddl:
+        conn.execute(ddl)
+
+
 MIGRATIONS: dict[str, tuple[Migration, ...]] = {
     ENGAGEMENT: (
         Migration(1, "baseline: engagement, finding, phase records", _engagement_v1),
@@ -155,6 +163,7 @@ MIGRATIONS: dict[str, tuple[Migration, ...]] = {
         Migration(2, "evidence provenance columns and indexes", _kernel_v2),
         Migration(3, "replay and fact engagement indexes", _kernel_v3),
         Migration(4, "client asset index", _kernel_v4),
+        Migration(5, "traffic state and endpoint model", _kernel_v5),
     ),
 }
 
