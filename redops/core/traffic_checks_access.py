@@ -27,7 +27,7 @@ from urllib.parse import urlsplit
 
 from redops.core.endpoint_model import (
     ANONYMOUS, ROLE_ADMIN, AuthContext, Endpoint, EndpointModel, Param, b64url_json, cookie_pairs,
-    leaf_name, request_params, value_shape,
+    leaf_name, normalize_path, request_params, value_shape,
 )
 from redops.core.traffic_analysis import Exchange, _finding, host_in_target, mask
 
@@ -70,8 +70,15 @@ def _f(check: str, owasp: str, url: str, severity: str, cvss: float, description
     return key, finding
 
 
+def _path(ex: Exchange) -> str:
+    """The request path with object ids replaced (``/users/{id}``): findings name the
+    route, never a particular object's id."""
+    return normalize_path(urlsplit(ex.url).path)[0]
+
+
 def _base_url(ex: Exchange) -> str:
-    return ex.url.split("?", 1)[0]
+    parts = urlsplit(ex.url)
+    return f"{parts.scheme}://{parts.netloc}{_path(ex)}"
 
 
 # ── SSRF and open redirect ───────────────────────────────────────────────────
@@ -140,7 +147,7 @@ def _check_ssrf(ex: Exchange, params: list[Param], target_host: str):
                  f"{ex.method} {p.location} parameter '{p.name}' (shape: {shape}, host: {hclass or 'n/a'}; "
                  "value not stored)",
                  finding_type=SSRF, confidence=conf,
-                 key=("ssrf", ex.host, urlsplit(ex.url).path, p.location, p.name, hclass or shape),
+                 key=("ssrf", ex.host, _path(ex), p.location, p.name, hclass or shape),
                  param=p.name, location=p.location, value_shape=shape, host_class=hclass or "")
 
 
@@ -162,7 +169,7 @@ def _check_open_redirect(ex: Exchange, params: list[Param], target_host: str):
                      f"HTTP {ex.status} Location points at the host given in {p.location} parameter "
                      f"'{p.name}' (an off-target host; value not stored)",
                      finding_type=WEB, confidence="MEDIUM",
-                     key=("redirect", ex.host, urlsplit(ex.url).path, p.name), param=p.name)
+                     key=("redirect", ex.host, _path(ex), p.name), param=p.name)
             return
 
 
@@ -218,7 +225,7 @@ def _check_csrf(ex: Exchange, auth: AuthContext, params: list[Param], strict_coo
     names = {k for k, _ in cookie_pairs(ex.req_header("cookie"))}
     if names and names <= strict_cookies:
         return  # every cookie sent is SameSite=Lax/Strict in this capture
-    path = urlsplit(ex.url).path
+    path = _path(ex)
     yield _f("missing_csrf_protection", "A01", _base_url(ex), "medium", 4.3,
              f"State-changing {ex.method} authenticated by cookie with no CSRF token",
              f"{ex.method} {path}: cookie session, no CSRF header or parameter, "
@@ -230,7 +237,7 @@ def _check_method_override(ex: Exchange):
     for name in _OVERRIDE_HEADERS:
         value = ex.req_header(name).strip()
         if value:
-            path = urlsplit(ex.url).path
+            path = _path(ex)
             yield _f("method_override_header", "A01", _base_url(ex), "low", 3.1,
                      f"Requests use {name}; access rules enforced per HTTP method may be bypassable",
                      f"{ex.method} {path} sent {name}: {value[:10].upper()} (response {ex.status})",
@@ -244,7 +251,7 @@ def _check_mass_assignment(ex: Exchange, params: list[Param]):
     fields = sorted({p.name for p in params if p.location in ("json", "form")
                      and _ROLE_FIELDS.match(leaf_name(p.name))})
     if fields:
-        path = urlsplit(ex.url).path
+        path = _path(ex)
         yield _f("role_field_in_request", "A01", _base_url(ex), "medium", 5.4,
                  f"{ex.method} body carries privilege or ownership fields ({', '.join(fields[:6])}); "
                  "the server may trust them (mass assignment)",
@@ -260,8 +267,8 @@ def _check_graphql_introspection(ex: Exchange):
     if "__schema" in body and ("queryType" in body or "\"types\"" in body):
         yield _f("graphql_introspection_enabled", "A05", _base_url(ex), "medium", 5.3,
                  "GraphQL introspection is enabled; the whole schema is readable",
-                 f"{ex.method} {urlsplit(ex.url).path}: introspection query answered with a schema",
-                 finding_type=WEB, confidence="HIGH", key=("gql", ex.host, urlsplit(ex.url).path))
+                 f"{ex.method} {_path(ex)}: introspection query answered with a schema",
+                 finding_type=WEB, confidence="HIGH", key=("gql", ex.host, _path(ex)))
 
 
 def _check_forwarded_host(ex: Exchange, target_host: str):
@@ -279,7 +286,7 @@ def _check_forwarded_host(ex: Exchange, target_host: str):
                      f"{name} named an off-target host that appears in the "
                      f"{'Location header' if host in location else 'response body'} (value not stored)",
                      finding_type=WEB, confidence="MEDIUM",
-                     key=("fwdhost", ex.host, urlsplit(ex.url).path, name))
+                     key=("fwdhost", ex.host, _path(ex), name))
 
 
 def strict_cookie_names(exchanges: list[Exchange]) -> set[str]:

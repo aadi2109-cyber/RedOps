@@ -3,6 +3,7 @@ capture is silent: CaptureSilent event, OperatorInputBroker, engine wait, CLI an
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 import json
 import os
 import pathlib
@@ -12,6 +13,7 @@ import time
 import unittest
 from unittest import mock
 
+from redops.core.endpoint_model import TrafficStateStore
 from redops.adapters.scanning.traffic_analyzer import TrafficAnalyzerAdapter
 from redops.core import events as E
 from redops.core.event_bus import EventBus
@@ -263,7 +265,10 @@ class TestEngine(_CaptureDir):
         self.bus = EventBus.get_instance()
         self.audit = _Audit(self.dir / "ledger.jsonl")
         self.broker = OperatorInputBroker(self.bus, audit=self.audit)
-        self.adapter = TrafficAnalyzerAdapter(silence_threshold_s=0, poll_interval_s=0.01)
+        db = str(self.dir / "state.db")
+        self.adapter = TrafficAnalyzerAdapter(
+            silence_threshold_s=0, poll_interval_s=0.01, watch_s=0,
+            state_factory=lambda: TrafficStateStore(sqlite3.connect(db, isolation_level=None, check_same_thread=False)))
         self.engine = ExecutionEngine(ScopeGate(ScopeDefinition(domains=["app.test"])), _Registry(self.adapter),
                                       self.bus, ledger=self.audit, operator_input=self.broker)
         self.events = []

@@ -15,6 +15,7 @@ from unittest import mock
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent))
 
 from redops.adapters.scanning.traffic_analyzer import TrafficAnalyzerAdapter
+from redops.core.endpoint_model import TrafficStateStore
 from redops.core.option_schemas import sanitize_options
 from redops.core.traffic_analysis import Exchange, analyze, host_in_target, mask
 from redops.core.traffic_sources import (
@@ -165,7 +166,8 @@ class TestHar(unittest.TestCase):
             har_entry("https://app.example.com/", resp_headers=[("Content-Type", "text/html")], body=AWS_KEY),
             har_entry("https://other.test/", resp_headers=[("Content-Type", "text/html")]),
         ]))
-        adapter = TrafficAnalyzerAdapter()
+        adapter = TrafficAnalyzerAdapter(silence_threshold_s=0.3, poll_interval_s=0.05, watch_s=2,
+                                         state_factory=TrafficStateStore.in_memory)
         proc = adapter.execute("app.example.com", {"har_path": "t.har"})
         findings = adapter.produce_findings(
             adapter.normalize(adapter.parse(adapter.capture_stdout(proc))), "eng-1")
@@ -180,7 +182,8 @@ class TestHar(unittest.TestCase):
         from redops.core.operator_input import NOT_CONFIGURED, CaptureSilent
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("REDOPS_CAIDO_URL", None)
-            adapter = TrafficAnalyzerAdapter()
+            adapter = TrafficAnalyzerAdapter(silence_threshold_s=0.3, poll_interval_s=0.05, watch_s=2,
+                                         state_factory=TrafficStateStore.in_memory)
             with self.assertRaises(CaptureSilent) as ctx:
                 adapter.execute("example.com", {})
         self.assertEqual(ctx.exception.reason, NOT_CONFIGURED)
@@ -270,7 +273,8 @@ class TestCaido(unittest.TestCase):
     def test_adapter_reads_caido_and_never_stores_token(self):
         env = {"REDOPS_CAIDO_URL": self.url, "REDOPS_CAIDO_TOKEN": TOKEN}
         with mock.patch.dict(os.environ, env):
-            adapter = TrafficAnalyzerAdapter()
+            adapter = TrafficAnalyzerAdapter(silence_threshold_s=0.3, poll_interval_s=0.05, watch_s=2,
+                                         state_factory=TrafficStateStore.in_memory)
             proc = adapter.execute("example.com", {})
         out = adapter.capture_stdout(proc)
         findings = adapter.produce_findings(adapter.normalize(adapter.parse(out)), "eng-1")

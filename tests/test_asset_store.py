@@ -359,10 +359,10 @@ class TestRegistration(unittest.TestCase):
         self.assertNotIn("client_asset_analysis", TARGET_CAPABILITY_MAP["cidr"])
 
     def test_asset_index_migration(self):
-        last = MIGRATIONS["kernel"][-1]
-        self.assertEqual((last.version, last.name), (4, "client asset index"))
+        by_version = {m.version: m for m in MIGRATIONS["kernel"]}
+        self.assertEqual(by_version[4].name, "client asset index")
         conn = sqlite3.connect(":memory:")
-        last.apply(conn)
+        by_version[4].apply(conn)
         self.assertIn("k_assets", {r[0] for r in conn.execute("SELECT name FROM sqlite_master")})
 
 
