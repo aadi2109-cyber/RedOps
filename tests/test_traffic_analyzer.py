@@ -175,14 +175,17 @@ class TestHar(unittest.TestCase):
         self.assertTrue(all("other.test" not in f.target for f in findings))
         self.assertNotIn(AWS_KEY, json.dumps([f.evidence for f in findings]))
 
-    def test_adapter_reports_missing_source(self):
+    def test_adapter_asks_operator_when_no_source(self):
+        # No capture configured is a question for the operator, not a quiet failure.
+        from redops.core.operator_input import NOT_CONFIGURED, CaptureSilent
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("REDOPS_CAIDO_URL", None)
             adapter = TrafficAnalyzerAdapter()
-            adapter.execute("example.com", {})
+            with self.assertRaises(CaptureSilent) as ctx:
+                adapter.execute("example.com", {})
+        self.assertEqual(ctx.exception.reason, NOT_CONFIGURED)
         self.assertEqual(adapter._results, [])
-        self.assertEqual(adapter.report.failed, 1)
-        self.assertIn("no capture configured", adapter.report.errors[0].message)
+        self.assertEqual(adapter.report.failed, 0)
 
 
 def b64(text: str) -> str:

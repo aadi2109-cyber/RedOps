@@ -70,6 +70,10 @@ class Settings(BaseSettings):
     llm_cloud_fallback_policy: str = "warn_and_fallback"
     phase_failure_policy: str = "halt"
     scope_enforce_ports: bool = True
+    # Passive traffic analyzer: seconds with no captured request for the target before
+    # the operator is asked what to do, and how often the proxy is polled meanwhile.
+    capture_silence_threshold_s: float = Field(default=120.0, ge=0)
+    capture_poll_interval_s: float = Field(default=10.0, gt=0)
     gated_phases: tuple[str, ...] = (
         "vulnerability_analysis",
         "exploitation",

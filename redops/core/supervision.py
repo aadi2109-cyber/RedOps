@@ -31,6 +31,7 @@ import time
 class TaskState(str, enum.Enum):
     QUEUED = "queued"
     RUNNING = "running"
+    AWAITING_OPERATOR = "awaiting_operator"   # waiting for an answer from core.operator_input
     CANCELLING = "cancelling"
     CANCELLED = "cancelled"
     TIMED_OUT = "timed_out"

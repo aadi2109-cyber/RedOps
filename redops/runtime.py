@@ -2,8 +2,9 @@
 
 `run_engagement` does the setup and run that used to live only in the CLI
 `start` command. The caller supplies the gate handler (how a gated phase is
-answered) and an optional event printer, so the CLI keeps its prompt and the
-TUI routes gates to the operator's screen.
+answered), the question handler (how a mid-run question such as a silent proxy
+capture is answered) and an optional event printer, so the CLI keeps its prompts
+and the TUI routes gates and questions to the operator's screen.
 """
 from __future__ import annotations
 
@@ -15,7 +16,7 @@ from uuid import uuid4
 
 from redops.config import get_settings
 from redops.core.event_bus import EventBus
-from redops.core.events import ALL_EVENT_TYPES, GATE_REQUIRED, OPERATOR_ABORTED, Event
+from redops.core.events import ALL_EVENT_TYPES, CAPTURE_SILENT, GATE_REQUIRED, OPERATOR_ABORTED, Event
 from redops.core.scope_gate import ScopeGate
 from redops.core.target import detect_target_type
 from redops.models import Engagement, EngagementRecord, FindingRecord, PhaseExecutionRecord, database, initialize_database
@@ -25,6 +26,18 @@ from redops.runbooks.library import get_runbook
 
 EventHandler = Callable[[Event], None]
 GateHandler = Callable[[Event, RedOpsOrchestrator], None]
+QuestionHandler = Callable[[Event, RedOpsOrchestrator], None]
+
+UNATTENDED_ACTOR = "unattended (no question handler)"
+
+
+def _unattended_question(event: Event, orchestrator: RedOpsOrchestrator) -> None:
+    """Used only when the caller gave no question handler: nobody can answer, so the
+    question is answered skip, under an actor name that says so (audited, and the
+    run's verdict lists the skipped task)."""
+    qid = (event.payload or {}).get("question_id")
+    if qid:
+        orchestrator.answer_question(str(qid), "skip", actor=UNATTENDED_ACTOR)
 
 
 def init_schema() -> None:
@@ -43,6 +56,7 @@ def run_engagement(
     goal: str = "",
     engagement_id: str | None = None,
     gate_handler: GateHandler,
+    question_handler: QuestionHandler | None = None,
     event_printer: EventHandler | None = None,
     write_report: bool = True,
     confirmation=None,
@@ -110,6 +124,8 @@ def run_engagement(
         for event_type in ALL_EVENT_TYPES:
             event_bus.subscribe(event_type, event_printer)
     event_bus.subscribe(GATE_REQUIRED, lambda e: gate_handler(e, orchestrator))
+    ask = question_handler or _unattended_question
+    event_bus.subscribe(CAPTURE_SILENT, lambda e: ask(e, orchestrator))
 
     agent_loop = AgentLoop(
         planner=orchestrator.planner,
