@@ -83,6 +83,25 @@ class TestCyberAgentRetry(unittest.TestCase):
         self.assertEqual(provider.complete.call_count, _MAX_CONSECUTIVE_FAILURES)
         engine.execute_task.assert_not_called()
 
+    def test_failure_summary_names_why_the_llm_gave_nothing(self):
+        """The failure reason shown to the operator is the cause (here a missing API key),
+        not 'No successful tool runs (0 attempted: none)'."""
+        router = MagicMock()
+        router.route.return_value = _cloud_decision()
+        provider = MagicMock()
+        provider.complete.side_effect = RuntimeError("OpenRouter API key not configured")
+        router.get_provider.return_value = provider
+        agent, engine, memory = _make_agent(router)
+        agent._make_provider = lambda d: provider
+
+        objective = MagicMock(id="obj-1", description="desc", done_when="done")
+        report = asyncio.run(
+            agent.run_objective(objective, MagicMock(), "eng-1", "localhost", "domain", "goal")
+        )
+        self.assertEqual(report.status, "failed")
+        self.assertIn("OpenRouter API key not configured", report.summary)
+        self.assertNotIn("No successful tool runs", report.summary)
+
     def test_single_hiccup_does_not_end_objective_early(self):
         """The old code: ANY None choice -> immediate break, objective marked
         done/failed based on whatever ran so far. Now one bad call among good

@@ -278,6 +278,11 @@ class CyberAgent:
                     iteration, consecutive_failures, _MAX_CONSECUTIVE_FAILURES,
                 )
                 if consecutive_failures >= _MAX_CONSECUTIVE_FAILURES:
+                    if successful_runs == 0:
+                        # Say why the model gave nothing usable (no API key, unreachable,
+                        # unparseable replies) instead of only "no successful tool runs".
+                        report.summary = (f"no usable LLM reply after {consecutive_failures} tries: "
+                                          f"{parse_error or 'no reply received'}")
                     break
                 continue
             consecutive_failures = 0
@@ -311,6 +316,11 @@ class CyberAgent:
                     tool_name, consecutive_failures, _MAX_CONSECUTIVE_FAILURES,
                 )
                 if consecutive_failures >= _MAX_CONSECUTIVE_FAILURES:
+                    if successful_runs == 0:
+                        # Say why the model gave nothing usable (no API key, unreachable,
+                        # unparseable replies) instead of only "no successful tool runs".
+                        report.summary = (f"no usable LLM reply after {consecutive_failures} tries: "
+                                          f"{parse_error or 'no reply received'}")
                     break
                 continue
 
@@ -324,6 +334,11 @@ class CyberAgent:
                 )
                 report.tool_calls.append(f"{cap_id}:unavailable")
                 if consecutive_failures >= _MAX_CONSECUTIVE_FAILURES:
+                    if successful_runs == 0:
+                        # Say why the model gave nothing usable (no API key, unreachable,
+                        # unparseable replies) instead of only "no successful tool runs".
+                        report.summary = (f"no usable LLM reply after {consecutive_failures} tries: "
+                                          f"{parse_error or 'no reply received'}")
                     break
                 continue
 
@@ -345,6 +360,11 @@ class CyberAgent:
                 )
                 report.tool_calls.append(f"{cap_id}:rejected")
                 if consecutive_failures >= _MAX_CONSECUTIVE_FAILURES:
+                    if successful_runs == 0:
+                        # Say why the model gave nothing usable (no API key, unreachable,
+                        # unparseable replies) instead of only "no successful tool runs".
+                        report.summary = (f"no usable LLM reply after {consecutive_failures} tries: "
+                                          f"{parse_error or 'no reply received'}")
                     break
                 continue
 
@@ -365,6 +385,11 @@ class CyberAgent:
                     report.summary = f"stopped: {guard.stop_reason}"
                     break
                 if consecutive_failures >= _MAX_CONSECUTIVE_FAILURES:
+                    if successful_runs == 0:
+                        # Say why the model gave nothing usable (no API key, unreachable,
+                        # unparseable replies) instead of only "no successful tool runs".
+                        report.summary = (f"no usable LLM reply after {consecutive_failures} tries: "
+                                          f"{parse_error or 'no reply received'}")
                     break
                 continue
             report.tool_calls.append(f"{cap_id}:{result.status}")
@@ -611,10 +636,10 @@ class CyberAgent:
             raise  # not a transient failure: run_objective stops the objective
         except LLMTransportError as exc:
             logger.warning("[CyberAgent] LLM unreachable (%s), no choice this iteration: %s", exc.kind, exc)
-            return None, "LLM unreachable"
+            return None, f"LLM unreachable: {_one_line(exc)}"
         except Exception as exc:
             logger.warning("[CyberAgent] LLM call failed: %s", exc)
-            return None, "LLM call failed"
+            return None, f"LLM call failed: {_one_line(exc)}"
 
     def _fallback_to_local(self, exc: LLMTransportError, prompt: str, options):
         """Retry the pick on the local model when the cloud route is unreachable.
@@ -684,3 +709,7 @@ class CyberAgent:
         return self._router.get_provider(decision.route)
 
 
+def _one_line(exc: BaseException, limit: int = 160) -> str:
+    """An exception as one short line (for the operator and the model's feedback)."""
+    text = " ".join(str(exc).split()) or type(exc).__name__
+    return text if len(text) <= limit else text[: limit - 1] + "…"

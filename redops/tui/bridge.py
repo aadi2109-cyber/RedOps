@@ -115,6 +115,8 @@ def describe_event(event, objectives: dict[str, str] | None = None) -> tuple[str
         return "BUDGET", "warn", f"LLM budget warning: ${float(p.get('spent_usd') or 0):.4f} spent"
     if t == E.BUDGET_HALTED:
         return "BUDGET", "error", f"LLM BUDGET HALTED: {p.get('reason') or p.get('halt_reason', '')}"
+    if t == E.LLM_COMPLETED and p.get("error"):
+        return "AGENT", "error", f"{p.get('model') or 'llm'} call failed: {p['error']}"
     if t in (E.LLM_ROUTED, E.LLM_COMPLETED):
         return "AGENT", "info", f"{p.get('model') or p.get('route') or 'llm'} {'call done' if t == E.LLM_COMPLETED else 'routed'}"
     if t in (E.OBJECTIVE_STARTED, E.OBJECTIVE_COMPLETED, E.OBJECTIVE_FAILED):
@@ -126,6 +128,9 @@ def describe_event(event, objectives: dict[str, str] | None = None) -> tuple[str
         if failed:
             why = f": {p['reason']}" if p.get("reason") else ""
             return "OBJECTIVE", "error", f"{name} FAILED{why}"
+        if t == E.OBJECTIVE_COMPLETED and str(p.get("status", "")).upper() == "SKIPPED":
+            why = f" ({p['reason']})" if p.get("reason") else ""
+            return "OBJECTIVE", "warn", f"{name} skipped{why}"
         verb = "started" if t == E.OBJECTIVE_STARTED else "completed"
         return "OBJECTIVE", "info", f"{name} {verb}"
     if t == E.INVESTIGATION_COMPLETED:

@@ -139,6 +139,13 @@ class TestEnforcement(unittest.TestCase):
             prov.complete("p", MODEL, OPTS)
         t = self.svc.tracker.get_engagement_total("eng-1")
         self.assertEqual((t.total_calls, t.total_cost_usd), (1, 0.0))
+        done = [e for e in self.events if e.type == LLM_COMPLETED]
+        self.assertEqual(done[-1].payload["error"], "RuntimeError: boom")   # the cause reaches the stream
+
+    def test_a_successful_call_carries_no_error(self):
+        self.prov.complete("p", MODEL, OPTS)
+        done = [e for e in self.events if e.type == LLM_COMPLETED]
+        self.assertNotIn("error", done[-1].payload)
 
     def test_missing_usage_is_charged_a_conservative_estimate(self):
         prov = BudgetedProvider(FakeProvider(ptok=0, ctok=0), self.svc, True, "CLOUD")

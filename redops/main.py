@@ -58,6 +58,10 @@ def load_scope(path: Path) -> ScopeDefinition:
     )
 
 
+# objective id -> description, so the CLI names an objective when it ends
+_CLI_OBJECTIVES: dict[str, str] = {}
+
+
 def _cli_event_handler(event: Event) -> None:
     from redops.core.events import (CAPTURE_SILENT, FINDING_CREATED, GOAL_ACHIEVED, OBJECTIVE_COMPLETED,
                                     OBJECTIVE_FAILED, OBJECTIVE_STARTED, OPERATOR_ANSWERED, TASK_COMPLETED,
@@ -82,13 +86,23 @@ def _cli_event_handler(event: Event) -> None:
         log_line("FIND", f"phase={f.get('phase', '?')} | {f.get('title', '?')} | state={f.get('state', '?')}")
         return
     if event.type == OBJECTIVE_STARTED:
+        if event.payload.get("objective_id"):
+            _CLI_OBJECTIVES[str(event.payload["objective_id"])] = str(event.payload.get("description") or "")
         log_line("OBJ ", f"Started: {event.payload.get('description', '?')}")
         return
-    if event.type == OBJECTIVE_COMPLETED:
-        log_line("OBJ ", f"Completed: {event.payload.get('objective_id', '?')}")
-        return
-    if event.type == OBJECTIVE_FAILED:
-        log_line("WARN", f"Objective failed: {event.payload.get('reason', '?')}")
+    if event.type in (OBJECTIVE_COMPLETED, OBJECTIVE_FAILED):
+        # advance_objective reports a failed or skipped objective as OBJECTIVE_COMPLETED with a
+        # status; it is not shown as "Completed".
+        p = event.payload
+        oid = str(p.get("objective_id") or "")
+        name = _CLI_OBJECTIVES.get(oid) or oid or "?"
+        status = "FAILED" if event.type == OBJECTIVE_FAILED else str(p.get("status") or "COMPLETE").upper()
+        if status == "FAILED":
+            log_line("WARN", f"Objective failed: {name}" + (f": {p['reason']}" if p.get("reason") else ""))
+        elif status == "SKIPPED":
+            log_line("OBJ ", f"Skipped: {name}" + (f" ({p['reason']})" if p.get("reason") else ""))
+        else:
+            log_line("OBJ ", f"Completed: {name}")
         return
     if event.type == GOAL_ACHIEVED:
         log_line("GOAL", f"ACHIEVED: {event.payload.get('condition', '?')}")

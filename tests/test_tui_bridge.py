@@ -450,6 +450,20 @@ class TestSnapshotAndStream(BridgeCase):
         self.assertEqual((tag, level), ("OBJECTIVE", "error"))
         self.assertEqual(text, "o1 FAILED: No successful tool runs (0 attempted: none)")
 
+    def test_skipped_objective_is_not_shown_as_completed(self):
+        tag, level, text = B.describe_event(Event(type=E.OBJECTIVE_COMPLETED, engagement_id="e", publisher="x",
+                                                  payload={"objective_id": "o1", "status": "SKIPPED",
+                                                           "reason": "operator skipped"}))
+        self.assertEqual((tag, level, text), ("OBJECTIVE", "warn", "o1 skipped (operator skipped)"))
+
+    def test_a_failed_llm_call_shows_its_cause_not_call_done(self):
+        def d(**extra):
+            return B.describe_event(Event(type=E.LLM_COMPLETED, engagement_id="e", publisher="x",
+                                          payload={"model": "m1", **extra}))
+        self.assertEqual(d(), ("AGENT", "info", "m1 call done"))
+        self.assertEqual(d(error="RuntimeError: no API key"),
+                         ("AGENT", "error", "m1 call failed: RuntimeError: no API key"))
+
     def test_describe_event_never_drops_unknown_types(self):
         tag, level, text = B.describe_event(Event(type="SomethingNew", engagement_id="e", publisher="x", payload={"a": 1}))
         self.assertEqual(tag, "SOMETHINGNEW")

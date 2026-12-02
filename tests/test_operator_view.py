@@ -546,6 +546,21 @@ class TestCli(unittest.TestCase):
         self.assertEqual(len(set(msgs)), 5)
         self.assertTrue(any("1/4 operations failed" in m for m in msgs))
 
+    def test_cli_names_failed_and_skipped_objectives_instead_of_completed(self):
+        from redops.core.events import OBJECTIVE_COMPLETED, OBJECTIVE_STARTED
+        lines = []
+        with mock.patch.object(self.main, "log_line", lambda lvl, msg: lines.append((lvl, msg))):
+            def ev(t, **p):
+                self.main._cli_event_handler(Event(type=t, engagement_id="e", publisher="orchestrator", payload=p))
+            ev(OBJECTIVE_STARTED, objective_id="o1", description="Enumerate web surface")
+            ev(OBJECTIVE_COMPLETED, objective_id="o1", status="FAILED", reason="OpenRouter API key not configured")
+            ev(OBJECTIVE_COMPLETED, objective_id="o2", status="SKIPPED", reason="capture skipped")
+            ev(OBJECTIVE_COMPLETED, objective_id="o3", status="COMPLETE", reason="")
+        self.assertIn(("WARN", "Objective failed: Enumerate web surface: OpenRouter API key not configured"), lines)
+        self.assertIn(("OBJ ", "Skipped: o2 (capture skipped)"), lines)
+        self.assertIn(("OBJ ", "Completed: o3"), lines)
+        self.assertFalse(any("Completed: Enumerate" in m or "Completed: o1" in m for _, m in lines))
+
 
 if __name__ == "__main__":
     unittest.main()
