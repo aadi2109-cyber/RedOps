@@ -36,6 +36,9 @@ _MAX_ITERATIONS = 20
 _MAX_TOOL_CALLS = 40  # includes prerequisite runs
 _MAX_CONSECUTIVE_FAILURES = 3
 _MAX_PREREQ_DEPTH = 4
+# A reply is one JSON object, but models often write reasoning first and list many URLs; a
+# 400-token cap cut such replies off mid-JSON, which then failed to parse.
+_MAX_REPLY_TOKENS = 1200
 # Not outcomes of the capability itself: retried after prerequisites / refused before running.
 _NOT_RECORDED = frozenset({"prereq_blocked", "loop_guard"})
 
@@ -613,7 +616,7 @@ class CyberAgent:
             if decision.route != "CLOUD":
                 return None, "no cloud route"
 
-            options = CompletionOptions(max_tokens=400, temperature=0.1, system_prompt=_SYSTEM_PROMPT)
+            options = CompletionOptions(max_tokens=_MAX_REPLY_TOKENS, temperature=0.1, system_prompt=_SYSTEM_PROMPT)
             provider = self._make_provider(decision)
             try:
                 result = provider.complete(prompt, decision.model, options)

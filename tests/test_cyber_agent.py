@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import unittest
 from unittest.mock import MagicMock
 
@@ -163,6 +164,23 @@ class TestCyberAgentRetry(unittest.TestCase):
         self.assertIn("No tool is available", report.summary)
         self.assertIn("port_scan: excluded by the runbook", report.summary)
         provider.complete.assert_not_called()
+
+    def test_reply_with_reasoning_before_json_and_urls_is_accepted(self):
+        """A real gpt-4o-mini reply: reasoning prose, then JSON with ports and a urls list."""
+        from redops.core.task_contract import validate_llm_options
+        urls = [f"http://localhost:9000/{p}" for p in (".ssh", ".profile", "go", "index.html")]
+        text = ("The objective: enumerate ports.\nLet me construct valid JSON carefully.\n\nJSON:\n"
+                + json.dumps({"tool": "web_param_discovery", "category": "browser",
+                              "options": {"ports": [9000], "urls": urls}}, indent=2))
+        agent, _, _ = _make_agent(MagicMock())
+        choice, error = agent._parse_choice_checked(text)
+        self.assertEqual(error, "")
+        self.assertEqual(agent._tool_to_capability(choice["tool"]), "web_param_discovery")
+        self.assertEqual(validate_llm_options("web_param_discovery", choice["options"])["urls"], urls)
+
+    def test_reply_token_cap_fits_a_long_url_list(self):
+        from redops.core.cyber_agent import _MAX_REPLY_TOKENS
+        self.assertGreaterEqual(_MAX_REPLY_TOKENS, 1000)
 
     def test_single_hiccup_does_not_end_objective_early(self):
         """The old code: ANY None choice -> immediate break, objective marked

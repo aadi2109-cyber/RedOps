@@ -156,6 +156,31 @@ export interface Banner {
   color: string
 }
 
+const BANNER_WIDTH = 110
+
+/** Break text into lines of at most `width` characters, preferring spaces; later lines are indented. */
+export function wrapText(text: string, width = BANNER_WIDTH): string[] {
+  const lines: string[] = []
+  let rest = text
+  while (rest.length > width) {
+    let cut = rest.lastIndexOf(" ", width)
+    if (cut < width / 2) cut = width
+    lines.push(rest.slice(0, cut).trimEnd())
+    rest = "  " + rest.slice(cut).trimStart()
+  }
+  lines.push(rest)
+  return lines
+}
+
+/** One banner line per reason (wrapped), so a long failure reason is never cut off at the screen edge. */
+function reasonBanners(label: string, reasons: string[], color: string, out: Banner[]): void {
+  const items = reasons.length ? reasons : [""]
+  items.forEach((reason, i) => {
+    const text = i === 0 ? `${label}: ${reason}` : `  ${reason}`
+    for (const line of wrapText(text)) out.push({ text: line, color })
+  })
+}
+
 /**
  * The headline verdict. A run that is not clean is never shown as complete:
  * INCOMPLETE, failed and degraded-audit states each get their own loud banner.
@@ -166,8 +191,8 @@ export function banners(s: Snapshot): Banner[] {
   if (s.budget?.halted) out.push({ text: `LLM BUDGET HALTED: ${s.budget.halt_reason}`, color: C.error })
   else if (s.budget?.warned) out.push({ text: "LLM budget warning threshold reached", color: C.tertiary })
   if (s.cancel_requested) out.push({ text: `CANCEL REQUESTED: ${s.cancel_requested}`, color: C.secondary })
-  if (s.outcome === "INCOMPLETE") out.push({ text: `INCOMPLETE: ${s.reasons.join("; ")}`, color: C.tertiary })
-  else if (s.outcome === "failed") out.push({ text: `RUN FAILED: ${s.reasons.join("; ")}`, color: C.error })
+  if (s.outcome === "INCOMPLETE") reasonBanners("INCOMPLETE", s.reasons, C.tertiary, out)
+  else if (s.outcome === "failed") reasonBanners("RUN FAILED", s.reasons, C.error, out)
   else if (s.outcome === "complete") out.push({ text: "complete: nothing partial, failed, cancelled or unaudited", color: C.success })
   else if (s.live && s.status === "running") out.push({ text: "running", color: C.info })
   return out
