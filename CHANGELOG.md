@@ -7,6 +7,8 @@ Bump `version` in `pyproject.toml` in the same commit.
 ## Unreleased
 
 ### Added
+- `host_discovery` now has an adapter (`nmap_discovery`, `nmap -sn`), so CIDR runbook chains can find live hosts
+  before port scanning. It reports `live_host` findings and needs only the `nmap` binary.
 - CyberAgent prompt contract: the tool list now comes from the harness (runbook, target type, opsec, installed
   tools; unavailable tools are listed with the reason), with a rules block and per-tool option keys. Each prompt ends
   with a `LAST ACTION RESULT` line (`<tool> -> <status>: <detail>`, or why a proposal was rejected), and a malformed or
@@ -24,6 +26,9 @@ Bump `version` in `pyproject.toml` in the same commit.
 - Packaging: `pyproject.toml`, `constraints.txt`, CI, release-archive allowlist and inspector.
 
 ### Fixed
+- `web-surface` and `api-audit` on domain/ASN targets now run `web_param_discovery`, the prerequisite of
+  `web_vuln_scan`, so the OWASP checks are no longer skipped.
+- Planning context truncation could drop the closing untrusted-data fence; whole finding lines are now trimmed instead.
 - TUI kill chain now matches the engagement's real stages: phases with nothing to run for the target type (recon on an
   IP) are no longer listed, the gated phases are the ones the plan shows, a gate the operator already answered no longer
   shows as pending, and a declined phase reads DECLINED instead of DONE. Objective stream lines name the objective,

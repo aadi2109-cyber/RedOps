@@ -99,7 +99,9 @@ _CONFIRM = ObjectiveTemplate(
 _SURFACE_DOMAIN = ObjectiveTemplate(
     id="obj-surface",
     description="Fully enumerate web-facing attack surface",
-    capabilities=["subdomain_enum", "dns_resolution", "port_scan", "web_path_discovery"],
+    # web_param_discovery is the prerequisite of web_vuln_scan (see capability_registry);
+    # without it the surface-vulns objective's web_vuln_scan could never be unblocked.
+    capabilities=["subdomain_enum", "dns_resolution", "port_scan", "web_path_discovery", "web_param_discovery"],
     success_criteria=["at_least_1_verified:web_path"],
     gate=False,
 )
