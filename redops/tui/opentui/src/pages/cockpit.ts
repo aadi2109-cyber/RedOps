@@ -102,7 +102,10 @@ export class CockpitPage extends Page {
     this.head.content = styled([
       [bolded("Operator Cockpit"), dim(` › ${s.target} · ${s.engagement_id}`), s.goal ? dim(` · Goal: ${clip(s.goal, 60)}`) : plain("")],
     ])
-    this.banner.content = styled(banners(s).map((b) => [bolded(b.text, b.color)]))
+    const bannerLines: Line[] = banners(s).map((b) => [bolded(b.text, b.color)])
+    if (s.report) bannerLines.push([dim("report: "), plain(s.report)])
+    else if (s.report_error) bannerLines.push([plain(`REPORT NOT WRITTEN: ${s.report_error}`, C.error)])
+    this.banner.content = styled(bannerLines)
 
     const total = Object.values(s.counts).reduce((n, v) => n + v, 0)
     const bad = total - (s.counts.ok ?? 0) - (s.counts.running ?? 0)
