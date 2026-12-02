@@ -7,6 +7,7 @@ Bump `version` in `pyproject.toml` in the same commit.
 ## Unreleased
 
 ### Added
+- `web-surface` and `api-audit` now run the passive traffic analyzer as their last objective (domain, IP and URL targets). When its capture is silent (nothing configured, no request for the target within `REDOPS_CAPTURE_SILENCE_THRESHOLD_S`, default 120 s, or an unreadable source) the operator is asked to wait, import a HAR file, skip or abort, instead of a quiet failure. New `CaptureSilent` and `OperatorAnswered` events, `core/operator_input.py` broker, CLI prompt, TUI Cockpit keys (`w`/`i`/`s`/`a`) and bridge method `answer`; questions and answers are ledgered. See `docs/traffic-analyzer.md`.
 - HTTP traffic analyzer: new passive `http_traffic_analysis` capability (adapter `traffic_analyzer`) that analyzes traffic captured by a proxy, read from a running Caido (`caido-cli`) over GraphQL or from a HAR file in the capture directory. Reports missing security headers, cookie flags, CORS misconfiguration, secrets and credentials in URLs/bodies, cleartext credentials, version disclosure and stack traces, only for the target host, without storing secret values. It sends nothing to the target and is not in any runbook chain yet. See `docs/traffic-analyzer.md`.
 - `host_discovery` now has an adapter (`nmap_discovery`, `nmap -sn`), so CIDR runbook chains can find live hosts
   before port scanning. It reports `live_host` findings and needs only the `nmap` binary.

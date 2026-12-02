@@ -31,7 +31,9 @@ from redops.core.events import (
     TOOL_FAILED,
     TOOL_STARTED,
     CAPABILITY_UNAVAILABLE,
+    OPERATOR_ABORTED,
 )
+from redops.core.operator_input import ABORT, IMPORT_HAR, SKIP, WAIT, OperatorInputRequired
 from redops.core.opsec import get_policy
 from redops.core.policy import GATED_PHASES, PolicyDecision, PolicyEngine
 from redops.core.task_contract import TaskContractError, validate_task
@@ -59,7 +61,7 @@ NON_RETRYABLE = {
     "partial", "audit_blocked",
     "scope_blocked", "timeout", "cancelled", "zero_results", "opsec_blocked",
     "prereq_blocked", "gate_blocked", "runbook_excluded", "phase_excluded",
-    "capability_unavailable",
+    "capability_unavailable", "awaiting_operator", "operator_skipped", "operator_unavailable",
 }
 
 
@@ -77,6 +79,9 @@ class TaskResult:
     # Typed outcome contract (None for results that never reached an adapter:
     # scope/policy/opsec blocks, unavailable capability).
     result: AdapterResult | None = None
+    # Set when the adapter stopped to ask the operator (status "awaiting_operator").
+    # The engine asks through core.operator_input before the task returns.
+    operator_request: OperatorInputRequired | None = None
 
     @property
     def outcome(self) -> AdapterOutcome | None:
@@ -119,6 +124,7 @@ class ExecutionEngine:
         memory_manager=None, gatekeeper=None, policy=None, ledger=None,
         stop_grace: float = 10.0, retry_delay: float = 5.0,
         audit_fail_closed_phases=None, evidence_store=None, replay_log=None,
+        operator_input=None,
     ) -> None:
         self._scope_gate = scope_gate
         self._registry   = plugin_registry
@@ -126,6 +132,9 @@ class ExecutionEngine:
         self._runbook    = runbook
         self._gatekeeper = gatekeeper
         self._ledger     = ledger
+        # core.operator_input.OperatorInputBroker: where an adapter's question goes.
+        # Without one a question cannot be answered and the task ends operator_unavailable.
+        self._operator_input = operator_input
         # Seconds a timed-out/cancelled adapter gets to stop before it is
         # reported as orphaned instead of stopped.
         self.stop_grace = stop_grace
@@ -227,7 +236,7 @@ class ExecutionEngine:
             return TaskState.COMPLETED  # finished running; "partial" is in the result, not the state
         if status == "timeout":
             return TaskState.TIMED_OUT
-        if status == "cancelled":
+        if status in ("cancelled", "operator_skipped"):
             return TaskState.CANCELLED
         return TaskState.FAILED
 
@@ -319,6 +328,9 @@ class ExecutionEngine:
 
         # 4. Run with retry on retryable failures
         result = await self._run_with_retry(adapter, task, engagement_id)
+        # 5. The adapter needs the operator (e.g. the proxy capture is silent): ask, wait
+        # for this task only, and act on the answer.
+        result = await self._resolve_operator_input(adapter, task, engagement_id, result)
         self._publish(Event(
             type=TASK_COMPLETED if result.status in ("success", "zero_results", "partial") else TASK_FAILED,
             engagement_id=engagement_id,
@@ -625,6 +637,51 @@ class ExecutionEngine:
             await asyncio.sleep(self.retry_delay)
         return result
 
+    async def _resolve_operator_input(self, adapter, task, engagement_id: str,
+                                      result: TaskResult) -> TaskResult:
+        """Ask the operator for every ``awaiting_operator`` result until the task has a final
+        result. Only the operator ends the loop (or an engagement abort / engine shutdown):
+        a silent capture is never skipped on the engine's own decision."""
+        while result.status == "awaiting_operator" and result.operator_request is not None:
+            request = result.operator_request
+            if self._operator_input is None:
+                return TaskResult(task_id=task.id, status="operator_unavailable",
+                                  error=f"{request.detail} (no operator channel to ask)")
+            question = self._operator_input.ask(
+                engagement_id, request, task_id=task.id, capability=task.capability,
+                target=task.target)
+            self._set_state(task.id, TaskState.AWAITING_OPERATOR)
+            answer = question.answer or await self._operator_input.wait(
+                question.id, stop=lambda: self._closed)
+            if answer is None:
+                return TaskResult(task_id=task.id, status="cancelled",
+                                  error="stopped while waiting for the operator")
+            if answer.choice == SKIP:
+                return TaskResult(task_id=task.id, status="operator_skipped",
+                                  error=f"skipped by {answer.actor}: {request.detail}")
+            if answer.choice == ABORT:
+                reason = f"aborted by {answer.actor} at: {request.detail}"
+                if not answer.automatic:
+                    self._publish(Event(type=OPERATOR_ABORTED, engagement_id=engagement_id,
+                                        publisher="execution_engine",
+                                        payload={"reason": reason, "actor": answer.actor,
+                                                 "question_id": answer.question_id}))
+                    self.cancel_all("operator abort")
+                return TaskResult(task_id=task.id, status="cancelled", error=reason)
+            if answer.choice == IMPORT_HAR:
+                # Already confined to the capture directory by the broker.
+                if not isinstance(task.options, dict):
+                    task.options = {}
+                task.options["har_path"] = answer.value
+            elif answer.choice != WAIT:
+                return TaskResult(task_id=task.id, status="operator_unavailable",
+                                  error=f"unsupported answer {answer.choice!r}")
+            if self._closed:
+                return TaskResult(task_id=task.id, status="cancelled",
+                                  error="execution engine is shut down")
+            result = await self._run_with_retry(adapter, task, engagement_id)
+        return result
+
     @staticmethod
     def _exec_target(target: str) -> str:
         """URL targets carry scheme/path/port that break bare-host tools (nmap,
@@ -769,6 +826,14 @@ class ExecutionEngine:
                 error=None if outcome is AdapterOutcome.SUCCESS else self._summarize(adapter_result),
             )
 
+        except OperatorInputRequired as exc:
+            # Not a failure: the adapter needs a decision. No coverage record is kept for
+            # this attempt; the ledger still records it (status awaiting_operator).
+            result = TaskResult(
+                task_id=task.id, status="awaiting_operator", error=exc.detail,
+                duration_ms=int((loop.time() - start) * 1000), worker_stopped=worker_stopped,
+                operator_request=exc,
+            )
         except AdapterTimeout:
             result = self._failure_result(
                 task, "timeout", AdapterOutcome.TIMED_OUT, report, op_id,

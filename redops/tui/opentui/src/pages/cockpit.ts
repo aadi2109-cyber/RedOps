@@ -4,7 +4,7 @@ import { Page } from "../page"
 import { C } from "../theme"
 import {
   banners, bolded, clip, dim, kindColor, phaseDuration, phaseLabel, plain, severityColor, severityShort, styled,
-  tableLines, type Column, type Line, type Snapshot,
+  tableLines, QUESTION_KEYS, type Column, type Line, type Snapshot,
 } from "../view"
 import { fg } from "@opentui/core"
 
@@ -22,6 +22,8 @@ export class CockpitPage extends Page {
   private findings: TextRenderable
   private log: TextRenderable
   private steering = false
+  /** True while the input holds a HAR path for the pending question, not a steer directive. */
+  private harEntry = false
 
   constructor(ctx: ConstructorParameters<typeof Page>[0]) {
     super(ctx)
@@ -39,7 +41,7 @@ export class CockpitPage extends Page {
     const chainBox = this.panel("KILL CHAIN PIPELINE", { flexGrow: 3 })
     this.chain = this.text()
     chainBox.add(this.chain)
-    const gateBox = this.panel("PENDING GATES & STEERING", { flexGrow: 2, paddingX: 1 })
+    const gateBox = this.panel("PENDING GATES, QUESTIONS & STEERING", { flexGrow: 2, paddingX: 1 })
     this.gates = this.text()
     gateBox.add(this.gates)
     this.steer = new InputRenderable(ctx.renderer, {
@@ -48,7 +50,7 @@ export class CockpitPage extends Page {
       backgroundColor: C.bgLowest,
       focusedBackgroundColor: C.selected,
     })
-    this.steer.on("enter", () => void this.sendSteer())
+    this.steer.on("enter", () => void (this.harEntry ? this.sendHar() : this.sendSteer()))
     gateBox.add(this.steer)
     mid.add(chainBox)
     mid.add(gateBox)
@@ -160,6 +162,7 @@ export class CockpitPage extends Page {
     const lw = this.inner(0.4)
     const lines: Line[] = []
     for (const g of s.gates) lines.push([plain("[GATE:PENDING] ", C.secondary), plain(clip(`${g.phase} awaiting y/n`, lw - 16))])
+    for (const q of s.questions ?? []) lines.push([plain("[ASK:PENDING] ", C.secondary), plain(clip(`${q.capability} capture silent`, lw - 15))])
     for (const i of s.investigations.slice(-4)) lines.push([plain("[INVEST] ", C.info), plain(clip(`${i.playbook} → ${i.status}`, lw - 10))])
     for (const e of this.recent.slice(-6)) lines.push([dim(`${e.at.slice(11, 19)} `), plain(`[${e.tag}] `, C.info), plain(clip(e.text, lw - 24))])
     this.log.content = styled(lines.length ? lines : [[dim("  nothing logged yet")]])
@@ -168,6 +171,15 @@ export class CockpitPage extends Page {
   private drawGates(s: Snapshot) {
     const w = this.inner(0.4)
     const lines: Line[] = []
+    const q = this.question()
+    if (q) {
+      lines.push([bolded("▶ CAPTURE SILENT · operator needed", C.secondary)])
+      lines.push([dim("  why: "), plain(clip(`${q.reason}: ${q.detail}`, w - 8))])
+      for (const [key, choice] of QUESTION_KEYS) {
+        if (!q.options.includes(choice)) continue
+        lines.push([bolded(`  ${key}`, C.primary), plain(clip(` ${q.option_labels?.[choice] ?? choice}`, w - 4))])
+      }
+    }
     if (!s.gates.length) {
       lines.push([dim("no gate pending")])
       if (s.runbook_gates?.length) lines.push([dim("gated phases: " + s.runbook_gates.join(", "))])
@@ -201,6 +213,37 @@ export class CockpitPage extends Page {
     await this.refresh()
   }
 
+  question() {
+    return this.snap?.questions?.[0]
+  }
+
+  async answer(choice: string, value = "") {
+    const q = this.question()
+    if (!q) return this.ctx.notify("No question pending", "warn")
+    try {
+      await this.ctx.bridge.call("answer", { engagement_id: this.ctx.engagementId, question_id: q.question_id, choice, value })
+      this.ctx.notify(`Answered: ${choice}${value ? ` (${value})` : ""}`)
+    } catch (e) {
+      this.ctx.notify((e as Error).message, "error")
+    }
+    await this.refresh()
+  }
+
+  private startHarEntry() {
+    this.harEntry = true
+    this.steer.value = ""
+    this.steer.placeholder = "HAR path inside the capture directory (enter imports, esc back)"
+    this.focusSteer(true)
+  }
+
+  private async sendHar() {
+    const path = this.steer.value.trim()
+    if (!path) return
+    this.steer.value = ""
+    this.focusSteer(false)
+    await this.answer("import_har", path)
+  }
+
   async cancel() {
     try {
       await this.ctx.bridge.call("cancel", { engagement_id: this.ctx.engagementId })
@@ -227,7 +270,11 @@ export class CockpitPage extends Page {
   focusSteer(on: boolean) {
     this.steering = on
     if (on) this.steer.focus()
-    else this.steer.blur()
+    else {
+      this.steer.blur()
+      this.harEntry = false
+      this.steer.placeholder = "next step override (ctrl+s)"
+    }
   }
 
   capturing() {
@@ -243,6 +290,14 @@ export class CockpitPage extends Page {
   }
 
   onKey(k: KeyEvent): boolean {
+    if (!k.ctrl && this.question()) {
+      const choice = QUESTION_KEYS.find(([key]) => key === k.name)?.[1]
+      if (choice && this.question()!.options.includes(choice)) {
+        if (choice === "import_har") this.startHarEntry()
+        else void this.answer(choice)
+        return true
+      }
+    }
     switch (k.name) {
       case "y":
         void this.decide(true)
@@ -273,8 +328,9 @@ export class CockpitPage extends Page {
   }
 
   keys(): Array<[string, string]> {
-    return this.steering
-      ? [["enter", "send"], ["esc", "back"]]
-      : [["y", "approve gate"], ["n", "decline gate"], ["c", "cancel run"], ["ctrl+s", "steer"], ["r", "refresh"]]
+    if (this.steering) return [["enter", this.harEntry ? "import HAR" : "send"], ["esc", "back"]]
+    if (this.question())
+      return [["w", "wait"], ["i", "import HAR"], ["s", "skip"], ["a", "abort"], ["c", "cancel run"], ["ctrl+s", "steer"]]
+    return [["y", "approve gate"], ["n", "decline gate"], ["c", "cancel run"], ["ctrl+s", "steer"], ["r", "refresh"]]
   }
 }

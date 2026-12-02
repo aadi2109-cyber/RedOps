@@ -87,6 +87,9 @@ class RedOpsOrchestrator:
         self._runbook = get_runbook(runbook_id)
 
         self.gatekeeper = GateKeeper(self.event_bus)
+        # Questions an adapter asks the operator mid-run (e.g. a silent proxy capture).
+        from redops.core.operator_input import OperatorInputBroker
+        self.operator_input = OperatorInputBroker(self.event_bus, audit=audit_logger)
         # Evidence + replay share the fact store's database and connection.
         from redops.kernel.evidence import EvidenceStore
         from redops.kernel.replay import ReplayLog
@@ -97,6 +100,7 @@ class RedOpsOrchestrator:
             memory_manager=self.memory_manager, gatekeeper=self.gatekeeper,
             ledger=audit_logger,
             evidence_store=self.evidence_store, replay_log=self.replay_log,
+            operator_input=self.operator_input,
         )
 
         # Decision Engine (Laya + Cloud): Laya runs against the local Ollama
@@ -380,6 +384,12 @@ class RedOpsOrchestrator:
         """Operator declined a gated phase. Only that phase's gated steps stay blocked;
         the run continues, including read-only investigation."""
         _publish_decision(self, OPERATOR_DECLINED, engagement_id, phase, "declined", actor)
+
+    def answer_question(self, question_id: str, choice: str, value: str = "",
+                        actor: str = "operator"):
+        """Operator answer to a question raised mid-run (see core.operator_input).
+        Raises ``InvalidAnswer`` when it does not fit the question."""
+        return self.operator_input.answer(question_id, choice, value, actor)
 
     def abort(self, engagement_id: str) -> None:
         self.event_bus.publish(Event(
