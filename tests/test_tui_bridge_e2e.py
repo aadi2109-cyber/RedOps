@@ -81,8 +81,13 @@ class TestBridgeEndToEnd(unittest.TestCase):
             self.assertEqual(snap["audit"]["state"], "ok")
             self.assertTrue(any(a["decision"] == "approved" and a["actor"] == B.ACTOR for a in snap["approvals"]))
             phases = {p["phase"]: p for p in snap["phases"]}
-            self.assertEqual(phases["recon"]["state"], "SKIPPED")  # web-surface runs no recon capability
+            # an IP target has no recon capability, so the kill chain does not list recon at all
+            self.assertEqual(list(phases), ["scanning", "vuln_analysis"])
             self.assertEqual(phases["scanning"]["state"], "DONE")
+            self.assertEqual(phases["vuln_analysis"]["state"], "DONE")   # approved and ran: not stuck on GATE
+            self.assertEqual(snap["runbook_gates"], ["vuln_analysis"])
+            self.assertTrue(snap["report"])
+            self.assertFalse(any(i["playbook"] == "" for i in snap["investigations"]))
 
             stream = self.bridge.m_stream(eid)
             tags = {e["tag"] for e in stream["events"]}
@@ -111,6 +116,9 @@ class TestBridgeEndToEnd(unittest.TestCase):
             fin = [p for p in self.pushes if p.get("push") == "run_finished"][-1]["data"]
             if any(t["kind"] == "blocked" for t in snap["tasks"]):
                 self.assertEqual(fin["outcome"], "INCOMPLETE")
+            phases = {p["phase"]: p for p in snap["phases"]}
+            self.assertEqual(phases["vuln_analysis"]["state"], "DECLINED")   # not GATE (answered) and not DONE
+            self.assertTrue(phases["vuln_analysis"]["incomplete"])
 
 
 if __name__ == "__main__":

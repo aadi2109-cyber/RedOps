@@ -24,7 +24,11 @@ Bump `version` in `pyproject.toml` in the same commit.
 - Packaging: `pyproject.toml`, `constraints.txt`, CI, release-archive allowlist and inspector.
 
 ### Fixed
-- Planning context truncation could drop the closing untrusted-data fence; whole finding lines are now trimmed instead.
+- TUI kill chain now matches the engagement's real stages: phases with nothing to run for the target type (recon on an
+  IP) are no longer listed, the gated phases are the ones the plan shows, a gate the operator already answered no longer
+  shows as pending, and a declined phase reads DECLINED instead of DONE. Objective stream lines name the objective,
+  findings with no playbook are no longer listed as investigations, and the written report path is shown.
+
 
 ### Removed
 - The Textual TUI (`redops/tui/app.py`) and the `textual` dependency.

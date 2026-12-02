@@ -114,6 +114,8 @@ export interface Snapshot {
   goal: string
   scope_path: string
   runbook_gates?: string[]
+  report?: string
+  report_error?: string
   phases: PhaseRow[]
   findings: Array<{ priority: number; severity: string; type: string; title: string; state: string; target: string }>
   severity_counts: Record<string, number>

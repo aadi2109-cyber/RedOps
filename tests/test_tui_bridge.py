@@ -375,6 +375,45 @@ class TestSnapshotAndStream(BridgeCase):
         done = {r["phase"]: r["state"] for r in B.phase_rows(["recon", "scanning", "exploitation"], [], [], [], finished=True)}
         self.assertEqual(set(done.values()), {"SKIPPED"})
 
+    def test_answered_gate_is_not_shown_again_and_declined_phase_says_declined(self):
+        # the engine re-raises the gate of a declined phase on every attempt; the kill chain
+        # takes pending gates from the operator's queue, so none is passed here
+        blocked = [{"capability": "web_vuln_scan", "kind": "blocked"}, {"capability": "web_vuln_scan", "kind": "blocked"}]
+        rows = {r["phase"]: r for r in B.phase_rows(
+            ["scanning", "vuln_analysis"], [{"capability": "port_scan", "kind": "ok"}] + blocked, [],
+            [{"phase": "vuln_analysis", "decision": "declined"}], finished=True)}
+        self.assertEqual(rows["vuln_analysis"]["state"], "DECLINED")
+        self.assertTrue(rows["vuln_analysis"]["incomplete"])
+        self.assertEqual(rows["scanning"]["state"], "DONE")
+        # approved, and the tasks ran: done, not GATE
+        approved = {r["phase"]: r["state"] for r in B.phase_rows(
+            ["vuln_analysis"], [{"capability": "web_vuln_scan", "kind": "ok"}], [],
+            [{"phase": "vuln_analysis", "decision": "approved"}], finished=True)}
+        self.assertEqual(approved["vuln_analysis"], "DONE")
+
+    def test_kill_chain_lists_the_stages_the_plan_shows_for_the_target(self):
+        from redops.preflight import planned_stages
+        from redops.runbooks.library import get_runbook
+        br = self.bridge()
+        for target, runbook in (("10.0.0.5", "full-pentest"), ("app.test", "full-pentest"), ("10.0.0.5", "web-surface")):
+            plan = self.plan(br, target=target, runbook=runbook)["plan"]
+            phases, gates = planned_stages(get_runbook(runbook), target)
+            self.assertEqual(phases, [p["phase"] for p in plan["phases"]], target)
+            self.assertEqual(gates, plan["gates"], target)
+        self.assertNotIn("recon", planned_stages(get_runbook("full-pentest"), "10.0.0.5")[0])
+        self.assertEqual(planned_stages(get_runbook("full-pentest"), "10.0.0.5")[1], ["exploitation", "post_exploitation"])
+
+    def test_objective_lines_name_the_objective_and_investigations_say_what_ran(self):
+        names = {"o1": "Identify at least one exploitable vulnerability"}
+        ev = lambda t, p: B.describe_event(Event(type=t, engagement_id="e", publisher="x", payload=p), names)
+        self.assertEqual(ev(E.OBJECTIVE_COMPLETED, {"objective_id": "o1", "status": "COMPLETE"})[2],
+                         "Identify at least one exploitable vulnerability completed")
+        self.assertEqual(ev(E.INVESTIGATION_COMPLETED, {"finding_id": "abcdef123", "playbook": None})[2],
+                         "finding abcdef12: no playbook applies")
+        text = ev(E.INVESTIGATION_COMPLETED, {"finding_id": "f1", "playbook": "sqli_param", "new_status": "verified",
+                                              "pending_approvals": ["detect_sqli"]})[2]
+        self.assertEqual(text, "finding f1: playbook sqli_param -> verified · held for approval: detect_sqli")
+
     def test_event_stream_is_sequenced_tagged_and_counts_scope_denials(self):
         br = self.bridge()
         started: list = []
