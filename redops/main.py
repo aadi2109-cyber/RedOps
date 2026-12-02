@@ -59,7 +59,9 @@ def load_scope(path: Path) -> ScopeDefinition:
 
 
 def _cli_event_handler(event: Event) -> None:
-    from redops.core.events import TASK_COMPLETED, TASK_FAILED, FINDING_CREATED, OBJECTIVE_STARTED, OBJECTIVE_COMPLETED, OBJECTIVE_FAILED, GOAL_ACHIEVED
+    from redops.core.events import (CAPTURE_SILENT, FINDING_CREATED, GOAL_ACHIEVED, OBJECTIVE_COMPLETED,
+                                    OBJECTIVE_FAILED, OBJECTIVE_STARTED, OPERATOR_ANSWERED, TASK_COMPLETED,
+                                    TASK_FAILED)
     if event.publisher == "cli":
         return
     if event.type in (TASK_COMPLETED, TASK_FAILED):
@@ -91,6 +93,13 @@ def _cli_event_handler(event: Event) -> None:
     if event.type == GOAL_ACHIEVED:
         log_line("GOAL", f"ACHIEVED: {event.payload.get('condition', '?')}")
         return
+    if event.type == CAPTURE_SILENT:
+        return  # the question handler prints it with the choices
+    if event.type == OPERATOR_ANSWERED:
+        p = event.payload
+        log_line("ASK ", f"answered {p.get('choice', '?')} by {p.get('actor', 'operator')}"
+                         + (f" ({p['value']})" if p.get("value") else ""))
+        return
     summary = " | ".join(f"{k}={v}" for k, v in list(event.payload.items())[:3])
     log_line(event.type[:8], summary)
 
@@ -121,6 +130,48 @@ def _gate_handler(event: Event, orchestrator: RedOpsOrchestrator) -> None:
         orchestrator.approve_gate(event.engagement_id, phase)
     else:
         _decline(orchestrator, event.engagement_id, phase)
+
+
+_QUESTION_KEYS = {"w": "wait", "i": "import_har", "s": "skip", "a": "abort"}
+NON_INTERACTIVE_ACTOR = "non-interactive (no terminal)"
+
+
+def _question_handler(event: Event, orchestrator: RedOpsOrchestrator) -> None:
+    """A silent proxy capture (or none configured): ask the operator what to do.
+    Nothing is skipped without an answer; without a terminal the answer is ``skip``,
+    recorded under an actor name that says so."""
+    from redops.core.operator_input import OPTION_LABELS, InvalidAnswer
+    p = event.payload or {}
+    qid = str(p.get("question_id", ""))
+    options = [o for o in p.get("options", []) if o in _QUESTION_KEYS.values()]
+    log_line("ASK ", f"Capture silent ({p.get('reason', '?')}) for {p.get('capability', '?')} "
+                     f"on {p.get('target', '?')}: {p.get('detail', '')}")
+    for key, choice in _QUESTION_KEYS.items():
+        if choice in options:
+            log_line("ASK ", f"  [{key}] {OPTION_LABELS.get(choice, choice)}")
+    for _ in range(5):
+        log_line("ASK ", "Choice [" + "/".join(k for k, c in _QUESTION_KEYS.items() if c in options) + "]:")
+        try:
+            raw = input().strip().lower()
+        except EOFError:
+            log_line("ASK ", "Non-interactive mode: traffic analysis skipped (recorded as skipped, not complete)")
+            orchestrator.answer_question(qid, "skip", actor=NON_INTERACTIVE_ACTOR)
+            return
+        choice = _QUESTION_KEYS.get(raw[:1], raw)
+        value = ""
+        if choice == "import_har":
+            log_line("ASK ", "HAR file (path inside the capture directory):")
+            try:
+                value = input().strip()
+            except EOFError:
+                value = ""
+        try:
+            orchestrator.answer_question(qid, choice, value, actor="operator(cli)")
+            return
+        except InvalidAnswer as exc:
+            log_line("WARN", str(exc))
+    log_line("WARN", "No valid answer after 5 tries: traffic analysis skipped")
+    orchestrator.answer_question(qid, "skip", actor="operator(cli, no valid answer)")
 
 
 def _stdin_is_tty() -> bool:
@@ -197,6 +248,7 @@ def start(
             goal=goal,
             engagement_id=engagement_id,
             gate_handler=_gate_handler,
+            question_handler=_question_handler,
             event_printer=_cli_event_handler,
             confirmation=confirmation,
             state=state,

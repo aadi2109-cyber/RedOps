@@ -13,7 +13,7 @@ from redops.config import get_settings
 from redops.core.event_bus import EventBus
 from redops.tui import bridge as B
 
-from tests.fixture_support import FixtureSite, offline_runtime
+from tests.fixture_support import FIXTURE_HAR, FixtureSite, offline_runtime
 
 RUNBOOK = "web-surface"
 
@@ -50,6 +50,12 @@ class TestBridgeEndToEnd(unittest.TestCase):
                 if self.gates.pending(run.engagement_id):   # a re-raised, already decided gate is not shown again
                     self.m_decide(run.engagement_id, phase, test.decision)
                     test.answered.append(phase)
+            def _on_question(self, run, event, orchestrator):
+                """The operator imports the captured HAR through the bridge's own answer."""
+                super()._on_question(run, event, orchestrator)
+                test.questions.append(event.payload["reason"])
+                self.m_answer(run.engagement_id, event.payload["question_id"], "import_har", FIXTURE_HAR)
+        self.questions: list[str] = []
         self.decision = True
         self.answered: list[str] = []
         self.bridge = AnsweringBridge(write)
@@ -78,6 +84,10 @@ class TestBridgeEndToEnd(unittest.TestCase):
 
             snap = self.bridge.m_snapshot(eid)
             self.assertTrue(snap["findings"])
+            # no capture configured -> the question reached the UI and the HAR answer was used
+            self.assertEqual(self.questions, ["not_configured"])
+            self.assertTrue(any(p.get("push") == "question" for p in self.pushes))
+            self.assertEqual(snap["questions"], [])
             self.assertEqual(snap["audit"]["state"], "ok")
             self.assertTrue(any(a["decision"] == "approved" and a["actor"] == B.ACTOR for a in snap["approvals"]))
             phases = {p["phase"]: p for p in snap["phases"]}
@@ -94,6 +104,8 @@ class TestBridgeEndToEnd(unittest.TestCase):
             self.assertIn("EXEC", tags)
             self.assertIn("TASK", tags)
             self.assertIn("SCOPE:PASS", tags)
+            self.assertIn("ASK:PENDING", tags)
+            self.assertIn("ASK:ANSWERED", tags)
             self.assertNotIn("SCOPE:DENY", tags)
 
             audit = self.bridge.m_audit(eid)

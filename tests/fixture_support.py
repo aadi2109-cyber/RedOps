@@ -125,6 +125,27 @@ class ScriptedLLM:
                                prompt_tokens=10, completion_tokens=10, usage=None)
 
 
+FIXTURE_HAR = "fixture.har"
+
+
+def write_fixture_har(capture_dir: Path, port: int) -> Path:
+    """A HAR as a proxy would have captured it from the fixture site (no security headers,
+    a version-disclosing Server header)."""
+    capture_dir.mkdir(parents=True, exist_ok=True)
+    entry = {"request": {"method": "GET", "url": f"http://127.0.0.1:{port}/", "headers": []},
+             "response": {"status": 200, "headers": [{"name": "Content-Type", "value": "text/html"},
+                                                     {"name": "Server", "value": "nginx/1.18.0"}],
+                          "content": {"text": FixtureSite.PAGE.decode()}}}
+    path = capture_dir / FIXTURE_HAR
+    path.write_text(json.dumps({"log": {"entries": [entry]}}))
+    return path
+
+
+def import_fixture_har(event, orchestrator) -> None:
+    """Question handler for tests: the operator imports the fixture HAR."""
+    orchestrator.answer_question(event.payload["question_id"], "import_har", FIXTURE_HAR, actor="e2e-operator")
+
+
 @contextlib.contextmanager
 def offline_runtime(workdir: Path, port: int):
     """Run the real runtime in ``workdir`` with only fixture adapters and a scripted LLM.
@@ -138,7 +159,7 @@ def offline_runtime(workdir: Path, port: int):
 
     registry = PluginRegistry.get_instance()
     saved = (dict(registry._registry), dict(registry._by_tool_id))
-    keep = {"form_crawler", "owasp_checker"}
+    keep = {"form_crawler", "owasp_checker", "traffic_analyzer"}
     registry._registry = {cap: [(c, m) for c, m in entries if m.tool_id in keep]
                           for cap, entries in saved[0].items()}
     registry._registry = {cap: e for cap, e in registry._registry.items() if e}
@@ -150,11 +171,19 @@ def offline_runtime(workdir: Path, port: int):
         return {t: ToolPresence(t, "", t in keep, None) for t in KNOWN_TOOLS}
 
     llm = ScriptedLLM(port)
-    env_keys = ("REDOPS_DATABASE_PATH", "REDOPS_OPERATOR_LOG_PATH")
+    env_keys = ("REDOPS_DATABASE_PATH", "REDOPS_OPERATOR_LOG_PATH", "REDOPS_CAPTURE_DIR",
+                "REDOPS_CAIDO_URL", "REDOPS_CAIDO_TOKEN", "REDOPS_CAPTURE_SILENCE_THRESHOLD_S")
     old_env = {k: os.environ.get(k) for k in env_keys}
     old_cwd = os.getcwd()
     os.environ["REDOPS_DATABASE_PATH"] = str(workdir / "engagement.sqlite3")
     os.environ["REDOPS_OPERATOR_LOG_PATH"] = str(workdir / "operator.log.jsonl")
+    # The traffic analyzer: no Caido, and a HAR "captured" from the fixture site that the
+    # operator can import when asked (see FIXTURE_HAR).
+    for k in ("REDOPS_CAIDO_URL", "REDOPS_CAIDO_TOKEN"):
+        os.environ.pop(k, None)
+    os.environ["REDOPS_CAPTURE_DIR"] = str(workdir / "captures")
+    os.environ["REDOPS_CAPTURE_SILENCE_THRESHOLD_S"] = "0"
+    write_fixture_har(workdir / "captures", port)
     os.chdir(workdir)
     get_settings.cache_clear()
     try:

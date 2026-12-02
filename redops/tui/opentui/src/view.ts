@@ -38,6 +38,7 @@ export function kindColor(kind: string): string {
       return C.info
     case "partial":
     case "blocked":
+    case "skipped":
       return C.tertiary
     case "cancelled":
       return C.secondary
@@ -103,6 +104,21 @@ export function phaseDuration(p: PhaseRow): string {
   return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`
 }
 
+/** A question the run is waiting on (a silent proxy capture): answered with one of ``options``. */
+export interface Question {
+  question_id: string
+  kind: string
+  reason: string
+  detail: string
+  options: string[]
+  option_labels?: Record<string, string>
+  capability: string
+  target: string
+}
+
+/** Keys the Cockpit uses for each answer. ``s`` without ctrl (ctrl+s is steer). */
+export const QUESTION_KEYS: Array<[string, string]> = [["w", "wait"], ["i", "import_har"], ["s", "skip"], ["a", "abort"]]
+
 export interface Snapshot {
   engagement_id: string
   live: boolean
@@ -121,6 +137,7 @@ export interface Snapshot {
   severity_counts: Record<string, number>
   investigations: Array<{ finding: string; playbook: string; status: string; steps: string; awaiting: string }>
   gates: Array<{ phase: string; reason: string }>
+  questions?: Question[]
   tasks: Array<{ capability: string; label: string; kind: string; findings: string; ops: string; detail: string }>
   counts: Record<string, number>
   status_lines: string[]

@@ -95,6 +95,12 @@ def describe_event(event, objectives: dict[str, str] | None = None) -> tuple[str
         return "GATE:APPROVED", "operator", f"{p.get('phase', '?')} approved by {p.get('actor', 'operator')}"
     if t == E.OPERATOR_DECLINED:
         return "GATE:DECLINED", "operator", f"{p.get('phase', '?')} declined by {p.get('actor', 'operator')}"
+    if t == E.CAPTURE_SILENT:
+        return "ASK:PENDING", "gate", (f"{p.get('capability', '?')} capture silent ({p.get('reason', '?')}): "
+                                       f"{p.get('detail', '')}").strip()
+    if t == E.OPERATOR_ANSWERED:
+        value = f" ({p['value']})" if p.get("value") else ""
+        return "ASK:ANSWERED", "operator", f"{p.get('choice', '?')}{value} by {p.get('actor', 'operator')}"
     if t == E.OPERATOR_GUIDED:
         return "STEER", "operator", f"Operator directive: {p.get('instruction', '')}"
     if t == E.OPERATOR_PIVOTED:
@@ -215,6 +221,7 @@ class Bridge:
         self.write = write
         self.run_fn = run_fn
         self.gates = GateQueue()
+        self._orchestrators: dict[str, Any] = {}   # engagement id -> orchestrator, while it runs
         self.runs: dict[str, Run] = {}
         self._plans: dict[str, tuple[dict, Any]] = {}   # digest -> (form values, PreflightPlan)
         self._lock = threading.RLock()
@@ -349,6 +356,7 @@ class Bridge:
                                for r in investigation_rows(Path(_settings().operator_log_path), engagement_id)
                                if r[1] and r[1] != "None"],
             "gates": [{"phase": g.phase, "reason": g.reason} for g in self.gates.pending(engagement_id)],
+            "questions": self._questions(engagement_id),
             "live": run is not None,
         }
         meta = self._meta(engagement_id)
@@ -402,6 +410,15 @@ class Bridge:
         if not ok:
             raise ValueError(f"no gate pending for {phase}")
         return {"phase": phase, "decision": "approved" if approve else "declined", "actor": ACTOR}
+
+    def m_answer(self, engagement_id: str, question_id: str, choice: str, value: str = "") -> dict:
+        """Operator answer to a question the run is waiting on (silent capture: wait,
+        import_har with a path inside the capture directory, skip, abort)."""
+        orch = self._orchestrators.get(engagement_id)
+        if orch is None:
+            raise ValueError("no question is pending: the engagement is not running in this session")
+        ans = orch.answer_question(question_id, choice, value, actor=ACTOR)
+        return ans.to_dict()
 
     def m_cancel(self, engagement_id: str) -> dict:
         run = self.runs.get(engagement_id)
@@ -457,6 +474,7 @@ class Bridge:
                 scope_path=Path(run.scope_path), runbook=run.runbook, goal=run.goal,
                 engagement_id=run.engagement_id, confirmation=confirmation, state=run.state,
                 gate_handler=lambda e, orch: self._on_gate(run, e, orch),
+                question_handler=lambda e, orch: self._on_question(run, e, orch),
                 event_printer=lambda e: self._on_event(run, e),
             )
             outcome, reasons = verdict(summary, run.state)
@@ -469,6 +487,7 @@ class Bridge:
                 run.status, run.outcome, run.reasons = "failed", "failed", [f"{type(exc).__name__}: {exc}"]
         run.finished_at = _now()
         self.gates.discard(run.engagement_id)   # nothing is waiting on a gate once the run has returned
+        self._orchestrators.pop(run.engagement_id, None)
         self.write({"push": "run_finished", "data": {"engagement_id": run.engagement_id, "status": run.status,
                                                      "outcome": run.outcome, "reasons": run.reasons,
                                                      "report": run.summary.get("report")}})
@@ -479,6 +498,19 @@ class Bridge:
         self.gates.raise_gate(event.engagement_id or run.engagement_id, phase, str(p.get("reason", "")), orchestrator)
         self.write({"push": "gate", "data": {"engagement_id": run.engagement_id, "phase": phase,
                                              "reason": str(p.get("reason", ""))}})
+
+    def _on_question(self, run: Run, event, orchestrator) -> None:
+        """The run asks the operator (silent capture). The run thread does not block here:
+        the task waits in the engine until ``m_answer`` records the answer."""
+        with self._lock:
+            self._orchestrators[run.engagement_id] = orchestrator
+        self.write({"push": "question", "data": {"engagement_id": run.engagement_id, **(event.payload or {})}})
+
+    def _questions(self, engagement_id: str) -> list[dict]:
+        orch = self._orchestrators.get(engagement_id)
+        if orch is None:
+            return []
+        return [q.to_dict() for q in orch.operator_input.pending(engagement_id)]
 
     def _on_event(self, run: Run, event) -> None:
         from redops.core.events import OBJECTIVE_STARTED, SCOPE_REJECTED
