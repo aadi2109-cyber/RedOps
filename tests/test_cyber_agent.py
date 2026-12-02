@@ -102,6 +102,27 @@ class TestCyberAgentRetry(unittest.TestCase):
         self.assertIn("OpenRouter API key not configured", report.summary)
         self.assertNotIn("No successful tool runs", report.summary)
 
+    def test_failure_summary_names_unknown_tool_replies(self):
+        """The model answers fine but names tools that do not exist: the objective fails
+        with 'unknown tool', not an unexplained 'no successful tool runs (0 attempted)'."""
+        router = MagicMock()
+        router.route.return_value = _cloud_decision()
+        provider = MagicMock()
+        provider.complete.return_value = MagicMock(text='{"tool": "exploration", "options": {}}')
+        router.get_provider.return_value = provider
+        agent, engine, memory = _make_agent(router)
+        agent._make_provider = lambda d: provider
+
+        objective = MagicMock(id="obj-2", description="desc", done_when="done")
+        report = asyncio.run(
+            agent.run_objective(objective, MagicMock(), "eng-1", "localhost", "domain", "goal")
+        )
+        self.assertEqual(report.status, "failed")
+        self.assertIn("unknown tool 'exploration'", report.summary)
+        self.assertNotIn("No successful tool runs", report.summary)
+        from redops.core.cyber_agent import _MAX_CONSECUTIVE_FAILURES
+        self.assertEqual(provider.complete.call_count, _MAX_CONSECUTIVE_FAILURES)
+
     def test_single_hiccup_does_not_end_objective_early(self):
         """The old code: ANY None choice -> immediate break, objective marked
         done/failed based on whatever ran so far. Now one bad call among good

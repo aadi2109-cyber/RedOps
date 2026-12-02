@@ -251,6 +251,7 @@ class CyberAgent:
         consecutive_failures = 0
         successful_runs = 0  # tools that actually ran (success or zero_results)
         budget_stop = False
+        last_problem = ""  # why the latest iteration produced no tool run
         guard = LoopGuard(max_iterations=_MAX_ITERATIONS, max_tool_calls=_MAX_TOOL_CALLS)
         feedback = ""  # outcome of the previous iteration, shown to the model next time
 
@@ -273,19 +274,14 @@ class CyberAgent:
                     f"Reply with exactly one JSON object: {_REPLY_FORMAT}"
                 )
                 consecutive_failures += 1
+                last_problem = parse_error or "no reply received"
                 logger.warning(
                     "[CyberAgent] LLM returned no valid choice at iteration %d (failure %d/%d)",
                     iteration, consecutive_failures, _MAX_CONSECUTIVE_FAILURES,
                 )
                 if consecutive_failures >= _MAX_CONSECUTIVE_FAILURES:
-                    if successful_runs == 0:
-                        # Say why the model gave nothing usable (no API key, unreachable,
-                        # unparseable replies) instead of only "no successful tool runs".
-                        report.summary = (f"no usable LLM reply after {consecutive_failures} tries: "
-                                          f"{parse_error or 'no reply received'}")
                     break
                 continue
-            consecutive_failures = 0
 
             if choice.get("done"):
                 if successful_runs == 0:
@@ -311,16 +307,12 @@ class CyberAgent:
                     f"tool name. Valid tool names: {', '.join(self._available_names(target_type))}."
                 )
                 consecutive_failures += 1
+                last_problem = f"unknown tool {sanitize_untrusted(tool_name, 60)!r}"
                 logger.warning(
                     "[CyberAgent] Unknown tool '%s', skipping (failure %d/%d)",
                     tool_name, consecutive_failures, _MAX_CONSECUTIVE_FAILURES,
                 )
                 if consecutive_failures >= _MAX_CONSECUTIVE_FAILURES:
-                    if successful_runs == 0:
-                        # Say why the model gave nothing usable (no API key, unreachable,
-                        # unparseable replies) instead of only "no successful tool runs".
-                        report.summary = (f"no usable LLM reply after {consecutive_failures} tries: "
-                                          f"{parse_error or 'no reply received'}")
                     break
                 continue
 
@@ -328,17 +320,13 @@ class CyberAgent:
             if why_not:
                 feedback = f"{cap_id} was not run: UNAVAILABLE ({why_not}). Choose a different tool."
                 consecutive_failures += 1
+                last_problem = f"{cap_id} unavailable: {why_not}"
                 logger.warning(
                     "[CyberAgent] %s unavailable: %s (failure %d/%d)",
                     cap_id, why_not, consecutive_failures, _MAX_CONSECUTIVE_FAILURES,
                 )
                 report.tool_calls.append(f"{cap_id}:unavailable")
                 if consecutive_failures >= _MAX_CONSECUTIVE_FAILURES:
-                    if successful_runs == 0:
-                        # Say why the model gave nothing usable (no API key, unreachable,
-                        # unparseable replies) instead of only "no successful tool runs".
-                        report.summary = (f"no usable LLM reply after {consecutive_failures} tries: "
-                                          f"{parse_error or 'no reply received'}")
                     break
                 continue
 
@@ -353,6 +341,7 @@ class CyberAgent:
                     f"{', '.join(sorted(LLM_OPTION_KEYS.get(cap_id, ()))) or '(none)'}."
                 )
                 consecutive_failures += 1
+                last_problem = f"{cap_id} proposal rejected: {sanitize_untrusted(str(exc), 120)}"
                 logger.warning(
                     "[CyberAgent] Rejected proposal for %s%s: %s (failure %d/%d)",
                     cap_id, " (authority attempt)" if exc.authority else "", exc,
@@ -360,11 +349,6 @@ class CyberAgent:
                 )
                 report.tool_calls.append(f"{cap_id}:rejected")
                 if consecutive_failures >= _MAX_CONSECUTIVE_FAILURES:
-                    if successful_runs == 0:
-                        # Say why the model gave nothing usable (no API key, unreachable,
-                        # unparseable replies) instead of only "no successful tool runs".
-                        report.summary = (f"no usable LLM reply after {consecutive_failures} tries: "
-                                          f"{parse_error or 'no reply received'}")
                     break
                 continue
 
@@ -385,15 +369,11 @@ class CyberAgent:
                     report.summary = f"stopped: {guard.stop_reason}"
                     break
                 if consecutive_failures >= _MAX_CONSECUTIVE_FAILURES:
-                    if successful_runs == 0:
-                        # Say why the model gave nothing usable (no API key, unreachable,
-                        # unparseable replies) instead of only "no successful tool runs".
-                        report.summary = (f"no usable LLM reply after {consecutive_failures} tries: "
-                                          f"{parse_error or 'no reply received'}")
                     break
                 continue
             report.tool_calls.append(f"{cap_id}:{result.status}")
             report.iterations = iteration + 1
+            consecutive_failures = 0  # a tool actually ran; only unusable replies in a row count
 
             all_findings.extend(result.findings)
             feedback = self._describe_result(cap_id, result)
@@ -419,10 +399,11 @@ class CyberAgent:
             if stop_note:
                 report.summary += f" ({stop_note})"
         elif report.status == "failed" and not report.summary:
-            report.summary = (
-                f"No successful tool runs ({len(report.tool_calls)} attempted: "
-                f"{', '.join(report.tool_calls) or 'none'})"
-            )
+            attempted = ', '.join(report.tool_calls) or 'none'
+            if last_problem:
+                report.summary = f"No tool ran: {last_problem} (attempted: {attempted})"
+            else:
+                report.summary = f"No successful tool runs ({len(report.tool_calls)} attempted: {attempted})"
         return report
 
     async def _run_fixed_objective(self, objective, caps: list[str], engagement, engagement_id: str,
