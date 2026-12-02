@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { banners, clip, ledgerBadge, phaseLabel, tableLines } from "../src/view"
+import { banners, wrapText, clip, ledgerBadge, phaseLabel, tableLines } from "../src/view"
 import { C } from "../src/theme"
 import { auditOk, phase, snapshot } from "./fake"
 
@@ -45,4 +45,13 @@ test("tables clip cells and mark the selected row", () => {
   expect(text[1].startsWith("▶ ")).toBe(true)
   expect(text[1]).toContain("abcd…")
   expect(clip("x".repeat(50), 10).length).toBe(10)
+})
+
+test("a long failure reason is wrapped over several banner lines, none cut off", () => {
+  const reason = "objective failed: obj-2: No tool ran: unknown tool 'x'; allowed: " + "port_scan, ".repeat(30)
+  const lines = banners(snapshot({ outcome: "INCOMPLETE", reasons: [reason, "second reason"] })).map((b) => b.text)
+  expect(lines.length).toBeGreaterThan(3)
+  expect(lines.every((l) => l.length <= 110)).toBe(true)
+  expect(lines.join(" ")).toContain("second reason")
+  expect(wrapText("short")).toEqual(["short"])
 })
