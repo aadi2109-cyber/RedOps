@@ -121,8 +121,8 @@ _SURFACE_VULNS = ObjectiveTemplate(
 # have no single host to filter the capture on.
 _TRAFFIC_ANALYSIS = ObjectiveTemplate(
     id="obj-traffic-analysis",
-    description="Analyze captured HTTP traffic (proxy or HAR) for the target, passively",
-    capabilities=["http_traffic_analysis"],
+    description="Analyze captured HTTP traffic and keep and analyze its JS/CSS/HTML (proxy or HAR) for the target, passively",
+    capabilities=["http_traffic_analysis", "client_asset_analysis"],
     success_criteria=["at_least_1_observed:web_vulnerability"],
     gate=False,
 )

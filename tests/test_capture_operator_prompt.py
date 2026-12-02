@@ -85,7 +85,7 @@ class TestRunbookChains(unittest.TestCase):
         for rb in ("web-surface", "api-audit"):
             for tt in ("domain", "ip", "url"):
                 chain = OBJECTIVE_TEMPLATE_MAP[rb][tt]
-                self.assertEqual(chain[-1].capabilities, ["http_traffic_analysis"], (rb, tt))
+                self.assertEqual(chain[-1].capabilities, ["http_traffic_analysis", "client_asset_analysis"], (rb, tt))
                 self.assertFalse(chain[-1].gate)
                 caps = [c for o in chain[:-1] for c in o.capabilities]
                 self.assertNotIn("http_traffic_analysis", caps, (rb, tt))

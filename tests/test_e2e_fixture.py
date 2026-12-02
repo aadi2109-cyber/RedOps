@@ -110,7 +110,7 @@ class TestEndToEndAgainstLocalFixture(unittest.TestCase):
             caps = [o.capability_id for o in ops]
             self.assertEqual(caps[0], "port_scan")
             self.assertLess(caps.index("port_scan"), caps.index("web_vuln_scan"))
-            self.assertEqual(caps[-1], "http_traffic_analysis")   # last objective of the chain
+            self.assertEqual(caps[-2:], ["http_traffic_analysis", "client_asset_analysis"])   # last objective of the chain
             self.assertTrue(all(o.target == TARGET for o in ops))
             # the attempt that stopped to ask the operator is in the timeline, not in the rebuilt plan
             asked = [o for o in ops if o.status == "awaiting_operator"]

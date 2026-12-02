@@ -29,7 +29,7 @@ ENGAGEMENT_TABLES = {"engagementrecord", "findingrecord", "phaseexecutionrecord"
                      "llm_call_records", "schema_migrations"}
 KERNEL_TABLES = {"mm_findings", "mm_phase_results", "mm_operator_notes", "mm_graph_state",
                  "mm_phase_summaries", "mm_capability_runs", "k_facts", "k_evidence", "k_replay",
-                 "k_relations", "k_workflow", "schema_migrations"}
+                 "k_relations", "k_workflow", "k_assets", "schema_migrations"}
 
 
 def _settings(d: str):
@@ -56,7 +56,7 @@ class _Tmp(unittest.TestCase):
 class TestInit(_Tmp):
     def test_clean_install_creates_every_table_deterministically(self):
         applied = p.init_stores(self.settings)
-        self.assertEqual(applied, {"engagement": [1, 2, 3], "kernel": [1, 2, 3]})
+        self.assertEqual(applied, {"engagement": [1, 2, 3], "kernel": [1, 2, 3, 4]})
         self.assertEqual(_tables(f"{self.d}/engagement.sqlite3"), ENGAGEMENT_TABLES)
         self.assertEqual(_tables(f"{self.d}/data/kernel.db"), KERNEL_TABLES)
 
@@ -113,7 +113,7 @@ class TestMigrations(_Tmp):
         mm.connection.commit()
         mm.close()
         self.assertEqual(p.schema_version(path, "kernel"), 0)
-        self.assertEqual(p.init_stores(self.settings, ("kernel",))["kernel"], [1, 2, 3])
+        self.assertEqual(p.init_stores(self.settings, ("kernel",))["kernel"], [1, 2, 3, 4])
         mm = MemoryManager(path)
         self.assertEqual(mm.get_finding("f1").type, "subdomain")
         ev = EvidenceStore(mm.connection).get("old")
@@ -191,7 +191,7 @@ class TestMigrations(_Tmp):
         c = sqlite3.connect(f"{self.d}/data/kernel.db")
         rows = c.execute("SELECT store, version, name FROM schema_migrations ORDER BY version").fetchall()
         c.close()
-        self.assertEqual([r[1] for r in rows], [1, 2, 3])
+        self.assertEqual([r[1] for r in rows], [1, 2, 3, 4])
         self.assertTrue(all(r[0] == "kernel" for r in rows))
 
 
@@ -299,7 +299,7 @@ class TestBackupRestore(_Tmp):
     def test_backup_then_restore_recovers_deleted_data(self):
         self._populate()
         manifest = p.backup_all(self.settings, f"{self.d}/backups")
-        self.assertEqual(manifest["stores"]["kernel"]["schema_version"], 3)
+        self.assertEqual(manifest["stores"]["kernel"]["schema_version"], 4)
         self.assertEqual(len(manifest["stores"]["kernel"]["sha256"]), 64)
         self.assertEqual(len(list(Path(f"{self.d}/backups").glob("manifest-*.json"))), 1)
         k = f"{self.d}/data/kernel.db"
@@ -367,6 +367,7 @@ class TestNoStrayDatabases(_Tmp):
         "redops/persistence.py", "redops/core/cost_tracker.py", "redops/kernel/facts.py",
         "redops/kernel/evidence.py", "redops/kernel/replay.py", "redops/kernel/relations.py",
         "redops/kernel/workflow.py", "redops/models/finding.py", "redops/models/engagement.py",
+        "redops/core/asset_store.py",
     }
 
     def test_only_known_modules_open_databases(self):

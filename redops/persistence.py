@@ -7,7 +7,8 @@ Stores (separate SQLite files, on purpose — see docs/persistence.md):
 ``engagement``  ``settings.database_path``     engagement/finding/phase records (peewee)
                                                and LLM usage (``llm_call_records``)
 ``kernel``      ``settings.memory.sqlite_path`` facts, findings JSON, capability runs,
-                                               evidence, replay, relations, workflow
+                                               evidence, replay, relations, workflow,
+                                               client asset index (``k_assets``)
 
 The audit ledger is a hash-chained JSONL file (``operator_log_path``), not SQLite; it
 has its own verification (``verify-ledger``).
@@ -137,6 +138,12 @@ def _kernel_v3(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS k_facts_eng ON k_facts(engagement_id)")
 
 
+def _kernel_v4(conn: sqlite3.Connection) -> None:
+    from redops.core.asset_store import _DDL as asset_ddl
+    for ddl in asset_ddl:
+        conn.execute(ddl)
+
+
 MIGRATIONS: dict[str, tuple[Migration, ...]] = {
     ENGAGEMENT: (
         Migration(1, "baseline: engagement, finding, phase records", _engagement_v1),
@@ -147,6 +154,7 @@ MIGRATIONS: dict[str, tuple[Migration, ...]] = {
         Migration(1, "baseline: facts, evidence, replay, relations, workflow", _kernel_v1),
         Migration(2, "evidence provenance columns and indexes", _kernel_v2),
         Migration(3, "replay and fact engagement indexes", _kernel_v3),
+        Migration(4, "client asset index", _kernel_v4),
     ),
 }
 

@@ -18,7 +18,7 @@ letting the calling AgentLoop use its existing graph-walk path.
 from __future__ import annotations
 
 from redops.adapters.results import USABLE_STATUSES
-from redops.core.execution_engine import TaskResult
+from redops.core.execution_engine import CAPTURE_READING_CAPABILITIES, TaskResult
 
 import json
 import logging
@@ -156,7 +156,7 @@ class ObjectiveReport:
 # they take no LLM options and are placed in a runbook chain on purpose (the passive
 # traffic analyzer, which may stop to ask the operator). They are not in _TOOL_LIST,
 # so the model cannot start them in the middle of another objective either.
-_FIXED_OBJECTIVE_CAPABILITIES = frozenset({"http_traffic_analysis"})
+_FIXED_OBJECTIVE_CAPABILITIES = frozenset({"http_traffic_analysis", "client_asset_analysis"})
 
 
 class CyberAgent:
@@ -409,12 +409,21 @@ class CyberAgent:
         report = ObjectiveReport(objective_id=getattr(objective, "id", "unknown"), status="failed")
         problems: list[str] = []
         statuses: list[str] = []
+        capture_skipped = False
         for cap_id in caps:
             why_not = self._planner.permits(get_capability(cap_id), target_type)
             if why_not:
                 problems.append(f"{cap_id} skipped: {why_not}")
                 continue
+            if cap_id in CAPTURE_READING_CAPABILITIES and capture_skipped:
+                # The operator already chose to skip the capture for this objective; asking
+                # again about the same capture would just repeat the question.
+                problems.append(f"{cap_id} skipped: the operator skipped the capture for this objective")
+                statuses.append("operator_skipped")
+                continue
             result = await self._execute_capability(cap_id, {}, engagement, target_type, objective, engagement_id)
+            if cap_id in CAPTURE_READING_CAPABILITIES and result.status == "operator_skipped":
+                capture_skipped = True
             report.tool_calls.append(cap_id)
             report.iterations += 1
             statuses.append(result.status)

@@ -33,6 +33,7 @@ MAX_HAR_BYTES = 50 * 1024 * 1024
 DEFAULT_CAPTURE_DIR = "./captures"
 CAIDO_PAGE_SIZE = 100
 CAIDO_MAX_PAGES = 50  # 5,000 requests per run
+CAIDO_ASSET_PAGE_SIZE = 25  # full bodies: keep each GraphQL page well under the 64 MB read cap
 _HOST_RE = re.compile(r"^[A-Za-z0-9.-]+$")
 
 
@@ -70,17 +71,17 @@ def _har_headers(items) -> Headers:
     return out
 
 
-def _har_text(content: dict) -> str:
+def _har_text(content: dict, limit: int = MAX_BODY_CHARS) -> str:
     text = content.get("text") or ""
     if content.get("encoding") == "base64":
         try:
             text = base64.b64decode(text).decode("utf-8", errors="replace")
         except ValueError:
             return ""
-    return str(text)[:MAX_BODY_CHARS]
+    return str(text)[:limit]
 
 
-def parse_har(data: dict) -> list[Exchange]:
+def parse_har(data: dict, *, body_limit: int = MAX_BODY_CHARS) -> list[Exchange]:
     try:
         entries = data["log"]["entries"]
     except (KeyError, TypeError):
@@ -96,17 +97,18 @@ def parse_har(data: dict) -> list[Exchange]:
                 request_headers=_har_headers(req.get("headers")),
                 response_headers=_har_headers(resp.get("headers")),
                 request_body=str((req.get("postData") or {}).get("text") or "")[:MAX_BODY_CHARS],
-                response_body=_har_text(resp.get("content") or {}),
+                response_body=_har_text(resp.get("content") or {}, body_limit),
             ))
         except (KeyError, TypeError, ValueError):
             continue  # one malformed entry must not discard the capture
     return out
 
 
-def load_har(value: str) -> list[Exchange]:
+def load_har(value: str, *, body_limit: int = MAX_BODY_CHARS) -> list[Exchange]:
     path = resolve_har_path(value)
     try:
-        return parse_har(json.loads(path.read_text(encoding="utf-8", errors="replace")))
+        return parse_har(json.loads(path.read_text(encoding="utf-8", errors="replace")),
+                         body_limit=body_limit)
     except json.JSONDecodeError as exc:
         raise TrafficSourceError(f"capture file is not valid JSON: {exc.msg}") from None
 
@@ -140,22 +142,22 @@ def _dechunk(body: bytes) -> bytes:
     return out
 
 
-def _decode_body(headers: Headers, body: bytes) -> str:
+def _decode_body(headers: Headers, body: bytes, limit: int = MAX_BODY_CHARS) -> str:
     lower = {k.lower(): v.lower() for k, v in headers}
     if "chunked" in lower.get("transfer-encoding", ""):
         body = _dechunk(body)
     try:
         enc = lower.get("content-encoding", "")
         if "gzip" in enc:
-            body = gzip.GzipFile(fileobj=io.BytesIO(body)).read(MAX_BODY_CHARS)
+            body = gzip.GzipFile(fileobj=io.BytesIO(body)).read(limit)
         elif "deflate" in enc:
-            body = zlib.decompressobj().decompress(body, MAX_BODY_CHARS)
+            body = zlib.decompressobj().decompress(body, limit)
     except (OSError, EOFError, zlib.error):
         return ""  # undecodable (e.g. brotli): skip rather than analyze garbage
-    return body[:MAX_BODY_CHARS].decode("utf-8", errors="replace")
+    return body[:limit].decode("utf-8", errors="replace")
 
 
-def exchange_from_caido(node: dict) -> Exchange:
+def exchange_from_caido(node: dict, *, body_limit: int = MAX_BODY_CHARS) -> Exchange:
     scheme = "https" if node.get("isTls") else "http"
     port = node.get("port")
     default = 443 if scheme == "https" else 80
@@ -167,7 +169,7 @@ def exchange_from_caido(node: dict) -> Exchange:
     resp_body = ""
     if resp.get("raw"):
         _, resp_headers, body = _split_message(base64.b64decode(resp["raw"]))
-        resp_body = _decode_body(resp_headers, body)
+        resp_body = _decode_body(resp_headers, body, body_limit)
     return Exchange(
         method=str(node.get("method", "GET")).upper(),
         url=f"{scheme}://{netloc}{node.get('path', '/')}{query}",
@@ -256,6 +258,39 @@ class CaidoSource:
                     out.append(exchange_from_caido(edge["node"]))
                 except (KeyError, TypeError, ValueError):
                     continue
+            page = conn.get("pageInfo") or {}
+            if not page.get("hasNextPage"):
+                break
+            after = page.get("endCursor")
+        return out
+
+    def fetch_assets(self, target_host: str, *, keep, body_limit: int,
+                     max_pages: int = CAIDO_MAX_PAGES) -> list[Exchange]:
+        """Like ``fetch``, but keeps only exchanges for which ``keep(exchange)`` is
+        true, with response bodies up to ``body_limit`` bytes instead of 256 KB.
+
+        Used by the asset store (``asset_analyzer``) to get whole JS, CSS and HTML
+        files. Smaller pages than ``fetch`` because each one now carries full bodies.
+        """
+        if not _HOST_RE.match(target_host or ""):
+            raise TrafficSourceError("target host contains characters that are not allowed in a filter")
+        out: list[Exchange] = []
+        after = None
+        for _ in range(max_pages * (CAIDO_PAGE_SIZE // CAIDO_ASSET_PAGE_SIZE)):
+            body = self._post({"query": _REQUESTS_QUERY, "variables": {
+                "first": CAIDO_ASSET_PAGE_SIZE, "after": after,
+                "filter": f'req.host.cont:"{target_host}"'}})
+            if body.get("errors"):
+                msg = str(body["errors"][0].get("message", "GraphQL error"))[:160]
+                raise TrafficSourceError(f"Caido GraphQL error: {msg}")
+            conn = ((body.get("data") or {}).get("requests")) or {}
+            for edge in conn.get("edges") or []:
+                try:
+                    exchange = exchange_from_caido(edge["node"], body_limit=body_limit)
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if keep(exchange):
+                    out.append(exchange)
             page = conn.get("pageInfo") or {}
             if not page.get("hasNextPage"):
                 break

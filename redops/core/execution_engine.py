@@ -49,6 +49,9 @@ from redops.core.supervision import (
 logger = logging.getLogger(__name__)
 
 
+# Capabilities that read the operator's capture (and so can stop to ask about it).
+CAPTURE_READING_CAPABILITIES = frozenset({"http_traffic_analysis", "client_asset_analysis"})
+
 class InvalidFinding(ValueError):
     pass
 
@@ -140,6 +143,9 @@ class ExecutionEngine:
         self.stop_grace = stop_grace
         self.retry_delay = retry_delay
         self._runs: dict[str, _ActiveRun] = {}
+        # HAR file the operator imported for an engagement, so the other capture-reading
+        # capabilities of the same engagement use it instead of asking the same question.
+        self._imported_capture: dict[str, str] = {}
         self._task_states: dict[str, TaskState] = {}
         self._orphans: set[str] = set()
         self._closed = False
@@ -253,6 +259,10 @@ class ExecutionEngine:
 
     async def _execute_task(self, task) -> TaskResult:
         engagement_id = getattr(task, "engagement_id", "") or ""
+        imported = self._imported_capture.get(engagement_id)
+        if (imported and task.capability in CAPTURE_READING_CAPABILITIES
+                and isinstance(task.options, dict) and not task.options.get("har_path")):
+            task.options["har_path"] = imported
         self._publish(Event(
             type=TASK_STARTED,
             engagement_id=engagement_id,
@@ -673,6 +683,7 @@ class ExecutionEngine:
                 if not isinstance(task.options, dict):
                     task.options = {}
                 task.options["har_path"] = answer.value
+                self._imported_capture[engagement_id] = answer.value
             elif answer.choice != WAIT:
                 return TaskResult(task_id=task.id, status="operator_unavailable",
                                   error=f"unsupported answer {answer.choice!r}")

@@ -98,6 +98,17 @@ CAPABILITY_REGISTRY: dict[str, Capability] = {
         parallelisable=True, idempotent=True,
         estimated_duration_s=30,
     ),
+    "client_asset_analysis": Capability(
+        id="client_asset_analysis", name="Client Asset Analysis", phase="vuln_analysis",
+        input_type="capture", output_type="finding_list",
+        finding_types=["exposed_secret", "client_side_vulnerability"],
+        requires=[], enables=[],
+        target_types=["domain", "ip", "url"],
+        # Stores and analyzes JS/CSS/HTML already captured by a proxy; sends nothing.
+        opsec_min="SILENT", noise_level="LOW",
+        parallelisable=True, idempotent=True,
+        estimated_duration_s=60,
+    ),
     "cve_correlation": Capability(
         id="cve_correlation", name="CVE Correlation", phase="vuln_analysis",
         input_type="finding_list", output_type="finding_list",
@@ -147,6 +158,7 @@ TOOL_ALIASES: dict[str, str] = {
     "nuclei": "vuln_scan",
     "nvd_cve": "cve_correlation",
     "traffic_analyzer": "http_traffic_analysis",
+    "asset_analyzer": "client_asset_analysis",
     "sqlmap": "exploitation",
 }
 

@@ -159,7 +159,7 @@ def offline_runtime(workdir: Path, port: int):
 
     registry = PluginRegistry.get_instance()
     saved = (dict(registry._registry), dict(registry._by_tool_id))
-    keep = {"form_crawler", "owasp_checker", "traffic_analyzer"}
+    keep = {"form_crawler", "owasp_checker", "traffic_analyzer", "asset_analyzer"}
     registry._registry = {cap: [(c, m) for c, m in entries if m.tool_id in keep]
                           for cap, entries in saved[0].items()}
     registry._registry = {cap: e for cap, e in registry._registry.items() if e}

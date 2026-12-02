@@ -29,3 +29,5 @@ build/
 # Captured proxy traffic (may contain real credentials)
 captures/
 *.har
+# Stored client assets (client source code, masked; see docs/traffic-analyzer.md)
+/assets/
