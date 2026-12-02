@@ -120,7 +120,7 @@ class TestCyberAgentLocalFallback(unittest.TestCase):
         return CyberAgent(router, MagicMock(), MagicMock(), MagicMock(), MagicMock(), settings)
 
     def _pick(self, agent):
-        return agent._llm_pick_tool("goal", "obj", "done", "ctx")
+        return agent._llm_pick_tool("goal", "obj", "done", "ctx")[0]
 
     def test_falls_back_to_local_model_with_warning_when_cloud_unreachable(self):
         cloud = MagicMock()

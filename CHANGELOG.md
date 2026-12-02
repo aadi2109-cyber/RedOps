@@ -7,6 +7,12 @@ Bump `version` in `pyproject.toml` in the same commit.
 ## Unreleased
 
 ### Added
+- CyberAgent prompt contract: the tool list now comes from the harness (runbook, target type, opsec, installed
+  tools; unavailable tools are listed with the reason), with a rules block and per-tool option keys. Each prompt ends
+  with a `LAST ACTION RESULT` line (`<tool> -> <status>: <detail>`, or why a proposal was rejected), and a malformed or
+  rejected reply is retried with the exact error and the expected format instead of an identical prompt. Replies
+  are parsed strictly. Failed and blocked runs are now recorded, so the planning context's `FAILED OR BLOCKED` line works.
+  `vuln_scan` is now offered to the agent. See `docs/agent-prompt-contract.md`.
 - Scan first: with an LLM configured, a deterministic `port_scan` now runs before the first LLM call, and the LLM
   plans from its results. Uses `rustscan` when installed (then `nmap -sV` on only the open ports, if nmap is present),
   otherwise `nmap`. It is an ordinary task: scope-checked, gated and audited, and skipped (with the reason logged)
@@ -16,6 +22,9 @@ Bump `version` in `pyproject.toml` in the same commit.
 - MVP hardening: task contract, LLM budget enforcement, evidence/replay provenance, persistence
   (migrations, integrity, backup/restore), operator plan preview and confirmation, status classification.
 - Packaging: `pyproject.toml`, `constraints.txt`, CI, release-archive allowlist and inspector.
+
+### Fixed
+- Planning context truncation could drop the closing untrusted-data fence; whole finding lines are now trimmed instead.
 
 ### Removed
 - The Textual TUI (`redops/tui/app.py`) and the `textual` dependency.
