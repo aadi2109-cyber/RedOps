@@ -150,7 +150,7 @@ class TestEngagementStatus(unittest.TestCase):
         result = asyncio.run(loop._run_with_cyber_agent(MagicMock(), "eng-1", "localhost", "domain", "", 0.0))
         self.assertEqual(result.status, "failed")
         self.assertEqual(len(result.failed_objectives), 1)
-        self.assertIn("obj-1", result.failed_objectives[0])
+        self.assertEqual(result.failed_objectives[0], "a: no tools")  # the description, not the id
         self.assertEqual(orch.advance_objective.call_args_list[0].kwargs, {"status": "FAILED", "reason": "no tools"})
         self.assertEqual(orch.advance_objective.call_args_list[1].kwargs, {"status": "COMPLETE", "reason": ""})
 

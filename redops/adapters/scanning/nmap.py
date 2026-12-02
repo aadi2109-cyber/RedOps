@@ -88,6 +88,7 @@ class NmapAdapter(ToolAdapter):
                     "protocol": port.get("protocol", "tcp"),
                     "service": service_node.get("name", "") if service_node is not None else "",
                     "version": self._service_version(service_node),
+                    "cpe": self._service_cpes(service_node),
                 })
             if open_ports:
                 results.append({"ip": ip, "hostname": hostname, "open_ports": open_ports})
@@ -97,7 +98,7 @@ class NmapAdapter(ToolAdapter):
         normalized = []
         for host in parsed:
             for port_info in host["open_ports"]:
-                normalized.append({
+                entry = {
                     "type": "open_port",
                     "value": host["hostname"] or host["ip"],
                     "ip": host["ip"],
@@ -106,7 +107,10 @@ class NmapAdapter(ToolAdapter):
                     "service": port_info["service"],
                     "version": port_info["version"],
                     "confidence": "HIGH",
-                })
+                }
+                if port_info.get("cpe"):
+                    entry["cpe"] = port_info["cpe"]  # lets CVE correlation match the product, not words
+                normalized.append(entry)
         return normalized
 
     def produce_findings(self, normalized: list[dict], engagement_id: str) -> list[Finding]:
@@ -133,6 +137,12 @@ class NmapAdapter(ToolAdapter):
         if self._output_path:
             self._output_path.unlink(missing_ok=True)
             self._output_path = None
+
+    @staticmethod
+    def _service_cpes(service_node) -> list[str]:
+        if service_node is None:
+            return []
+        return [c.text.strip() for c in service_node.findall("cpe") if c.text and c.text.strip()]
 
     def _service_version(self, service_node) -> str:
         if service_node is None:

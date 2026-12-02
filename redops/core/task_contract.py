@@ -100,7 +100,7 @@ _VALUE_CHECKS = {
     "level": _is_int, "risk": _is_int,
     "urls": _ok_url_list,
     "targets": _ok_dict_list(frozenset({"url", "params", "method"})),
-    "services": _ok_dict_list(frozenset({"service", "version", "port", "product"})),
+    "services": _ok_dict_list(frozenset({"service", "version", "port", "product", "cpe"})),
 }
 
 

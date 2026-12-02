@@ -248,7 +248,7 @@ class AgentLoop:
             # "skipped": the operator chose to skip it (e.g. a silent capture). Not a failure;
             # the skipped task still makes the run's verdict INCOMPLETE.
             if report.status not in ("completed", "skipped"):
-                failed_objectives.append(f"{obj.id}: {report.summary or report.status}")
+                failed_objectives.append(f"{obj_desc or obj.id}: {report.summary or report.status}")
                 _log.warning("[CyberAgent] Objective %s FAILED: %s", obj.id, report.summary)
             obj_status = {"completed": "COMPLETE", "skipped": "SKIPPED"}.get(report.status, "FAILED")
             advanced = self._orchestrator.advance_objective(
