@@ -1,5 +1,19 @@
 # RedOps
 
+
+
+ ██▀███  ▓█████ ▓█████▄  ▒█████   ██▓███    ██████ 
+▓██ ▒ ██▒▓█   ▀ ▒██▀ ██▌▒██▒  ██▒▓██░  ██▒▒██    ▒ 
+▓██ ░▄█ ▒▒███   ░██   █▌▒██░  ██▒▓██░ ██▓▒░ ▓██▄   
+▒██▀▀█▄  ▒▓█  ▄ ░▓█▄   ▌▒██   ██░▒██▄█▓▒ ▒  ▒   ██▒
+░██▓ ▒██▒░▒████▒░▒████▓ ░ ████▓▒░▒██▒ ░  ░▒██████▒▒
+░ ▒▓ ░▒▓░░░ ▒░ ░ ▒▒▓  ▒ ░ ▒░▒░▒░ ▒▓▒░ ░  ░▒ ▒▓▒ ▒ ░
+  ░▒ ░ ▒░ ░ ░  ░ ░ ▒  ▒   ░ ▒ ▒░ ░▒ ░     ░ ░▒  ░ ░
+  ░░   ░    ░    ░ ░  ░ ░ ░ ░ ▒  ░░       ░  ░  ░  
+   ░        ░  ░   ░        ░ ░                 ░  
+                 ░                                 
+
+                 
 RedOps orchestrates **authorized** penetration-testing engagements: a kill-chain pipeline (recon, scanning, vulnerability analysis, exploitation) against a scope-gated target, with operator approval at destructive steps. A deterministic policy engine decides what runs; an LLM may only propose (see `docs/adr/0001-single-policy-enforcement-point.md`).
 
 Only use it against systems you are explicitly authorized to test.
