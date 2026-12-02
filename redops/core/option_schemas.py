@@ -186,6 +186,18 @@ def sanitize_options(capability_id: str, options: dict, opsec_level: str) -> lis
             if len(options["urls"]) != before:
                 notes.append(f"dropped {before - len(options['urls'])} non-http url(s)")
 
+    elif capability_id == "http_traffic_analysis":
+        # The capture path is operator-supplied, never LLM-supplied, but it is
+        # still confined here so no caller can point the adapter outside the
+        # capture directory.
+        if "har_path" in options:
+            from redops.core.traffic_sources import TrafficSourceError, resolve_har_path
+            try:
+                resolve_har_path(options["har_path"])
+            except TrafficSourceError as exc:
+                notes.append(f"dropped har_path ({exc})")
+                options.pop("har_path", None)
+
     elif capability_id == "web_vuln_scan":
         if isinstance(options.get("targets"), list):
             safe = [t for t in options["targets"]

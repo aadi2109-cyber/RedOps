@@ -33,6 +33,7 @@ KNOWN_TOOLS: dict[str, ToolSpec] = {
     "nvd_cve":        ToolSpec("", []),   # HTTP-only, always available
     "form_crawler":   ToolSpec("", []),   # pure Python, always available
     "owasp_checker":  ToolSpec("", []),   # pure Python, always available
+    "traffic_analyzer": ToolSpec("", []),  # pure Python, reads captures (HAR / Caido)
 }
 
 _SHEBANG_ERRORS = ("no such file or directory", "exec format error", "bad interpreter")

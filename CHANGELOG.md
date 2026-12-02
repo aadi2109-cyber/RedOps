@@ -7,6 +7,7 @@ Bump `version` in `pyproject.toml` in the same commit.
 ## Unreleased
 
 ### Added
+- HTTP traffic analyzer: new passive `http_traffic_analysis` capability (adapter `traffic_analyzer`) that analyzes traffic captured by a proxy, read from a running Caido (`caido-cli`) over GraphQL or from a HAR file in the capture directory. Reports missing security headers, cookie flags, CORS misconfiguration, secrets and credentials in URLs/bodies, cleartext credentials, version disclosure and stack traces, only for the target host, without storing secret values. It sends nothing to the target and is not in any runbook chain yet. See `docs/traffic-analyzer.md`.
 - CyberAgent prompt contract: the tool list now comes from the harness (runbook, target type, opsec, installed
   tools; unavailable tools are listed with the reason), with a rules block and per-tool option keys. Each prompt ends
   with a `LAST ACTION RESULT` line (`<tool> -> <status>: <detail>`, or why a proposal was rejected), and a malformed or
