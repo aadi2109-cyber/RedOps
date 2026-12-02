@@ -18,7 +18,7 @@ letting the calling AgentLoop use its existing graph-walk path.
 from __future__ import annotations
 
 from redops.adapters.results import USABLE_STATUSES
-from redops.core.execution_engine import TaskResult
+from redops.core.execution_engine import CAPTURE_READING_CAPABILITIES, TaskResult
 
 import json
 import logging
@@ -152,6 +152,13 @@ class ObjectiveReport:
     tool_calls: list[str] = field(default_factory=list)
 
 
+# Objectives made only of these capabilities run them directly, with no LLM choice:
+# they take no LLM options and are placed in a runbook chain on purpose (the passive
+# traffic analyzer, which may stop to ask the operator). They are not in _TOOL_LIST,
+# so the model cannot start them in the middle of another objective either.
+_FIXED_OBJECTIVE_CAPABILITIES = frozenset({"http_traffic_analysis", "client_asset_analysis"})
+
+
 class CyberAgent:
     """
     LLM-in-the-loop agent that runs tools until an objective is complete.
@@ -234,6 +241,10 @@ class CyberAgent:
         obj_id = getattr(objective, "id", "unknown")
         obj_desc = getattr(objective, "description", str(objective))
         done_when = getattr(objective, "done_when", "")
+
+        caps = list(getattr(objective, "capabilities", None) or [])
+        if caps and set(caps) <= _FIXED_OBJECTIVE_CAPABILITIES:
+            return await self._run_fixed_objective(objective, caps, engagement, engagement_id, target_type)
 
         report = ObjectiveReport(objective_id=obj_id, status="failed")
         all_findings: list = []
@@ -387,6 +398,45 @@ class CyberAgent:
                 f"No successful tool runs ({len(report.tool_calls)} attempted: "
                 f"{', '.join(report.tool_calls) or 'none'})"
             )
+        return report
+
+    async def _run_fixed_objective(self, objective, caps: list[str], engagement, engagement_id: str,
+                                   target_type: str) -> ObjectiveReport:
+        """Run each capability of a fixed objective once through the ExecutionEngine (scope,
+        policy, gates, ledger, operator questions all apply). No LLM call is made."""
+        from redops.core.capability_registry import get_capability
+
+        report = ObjectiveReport(objective_id=getattr(objective, "id", "unknown"), status="failed")
+        problems: list[str] = []
+        statuses: list[str] = []
+        capture_skipped = False
+        for cap_id in caps:
+            why_not = self._planner.permits(get_capability(cap_id), target_type)
+            if why_not:
+                problems.append(f"{cap_id} skipped: {why_not}")
+                continue
+            if cap_id in CAPTURE_READING_CAPABILITIES and capture_skipped:
+                # The operator already chose to skip the capture for this objective; asking
+                # again about the same capture would just repeat the question.
+                problems.append(f"{cap_id} skipped: the operator skipped the capture for this objective")
+                statuses.append("operator_skipped")
+                continue
+            result = await self._execute_capability(cap_id, {}, engagement, target_type, objective, engagement_id)
+            if cap_id in CAPTURE_READING_CAPABILITIES and result.status == "operator_skipped":
+                capture_skipped = True
+            report.tool_calls.append(cap_id)
+            report.iterations += 1
+            statuses.append(result.status)
+            if result.status in USABLE_STATUSES:
+                report.findings_count += len(result.findings)
+                report.status = "completed"
+            else:
+                problems.append(f"{cap_id}: {result.status}" + (f" ({result.error})" if result.error else ""))
+        if report.status != "completed" and statuses and set(statuses) == {"operator_skipped"}:
+            report.status = "skipped"      # the operator chose this; not a failure
+        report.summary = "; ".join(problems) if problems else f"{report.findings_count} finding(s)"
+        if problems and report.status == "completed":
+            report.summary = f"{report.findings_count} finding(s); " + report.summary
         return report
 
     async def _execute_capability(

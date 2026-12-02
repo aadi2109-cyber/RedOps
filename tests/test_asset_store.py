@@ -23,6 +23,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).parent.parent))
 from redops.adapters.scanning.asset_analyzer import AssetAnalyzerAdapter
 from redops.core.asset_analysis import analyze_asset, classify, entropy, extract_endpoints, find_secrets, mask_secrets
 from redops.core.asset_store import AssetStore, clean_url
+from redops.core.operator_input import NO_TRAFFIC_FOR_TARGET, NOT_CONFIGURED, SOURCE_ERROR, CaptureSilent
 from redops.core.capability_registry import CAPABILITY_REGISTRY, TOOL_ALIASES
 from redops.core.option_schemas import sanitize_options
 from redops.core.target import TARGET_CAPABILITY_MAP
@@ -301,13 +302,27 @@ class TestAdapter(_StoreCase):
         _, _, after_change = self.run_adapter([changed])
         self.assertIn("postmessage_listener_without_origin_check", {f.evidence["check"] for f in after_change})
 
-    def test_missing_source_is_a_recorded_failure(self):
-        with mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("REDOPS_CAIDO_URL", None)
+    def test_silent_capture_raises_for_the_operator_instead_of_failing_quietly(self):
+        env = {k: v for k, v in os.environ.items() if k not in ("REDOPS_CAIDO_URL", "REDOPS_CAIDO_TOKEN")}
+        with mock.patch.dict(os.environ, env, clear=True):
             a = AssetAnalyzerAdapter(store_factory=lambda: _NoClose(self.conn, self.root))
-            a.execute("example.com", {})
-        self.assertEqual(a.report.failed, 1)
-        self.assertIn("no capture configured", a.report.errors[0].message)
+            with self.assertRaises(CaptureSilent) as ctx:
+                a.execute("example.com", {})
+            self.assertEqual(ctx.exception.reason, NOT_CONFIGURED)
+            self.assertEqual(a.report.failed, 0)
+            name = self.write_har([har_entry("https://other.test/a.js", "application/javascript", "x()")])
+            with self.assertRaises(CaptureSilent) as ctx:
+                a.execute("app.example.com", {"har_path": name})
+            self.assertEqual(ctx.exception.reason, NO_TRAFFIC_FOR_TARGET)
+            (self.cap / "bad.har").write_text("not json")
+            with self.assertRaises(CaptureSilent) as ctx:
+                a.execute("app.example.com", {"har_path": "bad.har"})
+            self.assertEqual(ctx.exception.reason, SOURCE_ERROR)
+
+    def test_traffic_without_assets_is_not_silent(self):
+        a, raw, findings = self.run_adapter([har_entry("https://app.example.com/api/me", "application/json", "{}")])
+        self.assertEqual(findings, [])
+        self.assertTrue(any("no JS, CSS or HTML" in w for w in a.report.warnings))
 
     def test_store_failure_still_reports_findings(self):
         name = self.write_har([har_entry("https://app.example.com/a.js", "application/javascript", APP_JS)])
@@ -407,6 +422,14 @@ class TestCaidoAssets(_StoreCase):
         self.assertEqual([e.url for e in got], ["https://app.example.com/app.js"])
         self.assertEqual(len(got[0].response_body), len(BIG_JS))
         self.assertEqual(_FakeCaido.seen[0]["variables"]["first"], 25)
+
+    def test_caido_without_target_traffic_is_silent(self):
+        env = {"REDOPS_CAIDO_URL": self.url, "REDOPS_CAIDO_TOKEN": TOKEN}
+        with mock.patch.dict(os.environ, env):
+            a = AssetAnalyzerAdapter(store_factory=lambda: _NoClose(self.conn, self.root))
+            with self.assertRaises(CaptureSilent) as ctx:
+                a.execute("elsewhere.test", {})
+        self.assertEqual(ctx.exception.reason, NO_TRAFFIC_FOR_TARGET)
 
     def test_adapter_reads_caido_and_never_stores_token(self):
         env = {"REDOPS_CAIDO_URL": self.url, "REDOPS_CAIDO_TOKEN": TOKEN}

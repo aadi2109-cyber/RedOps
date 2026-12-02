@@ -18,9 +18,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from redops.core.events import (
-    AUDIT_DEGRADED, AUDIT_RECOVERED, BUDGET_HALTED, BUDGET_WARNING, GATE_REQUIRED,
-    LLM_COMPLETED, OPERATOR_ABORTED, OPERATOR_APPROVED, OPERATOR_DECLINED, TASK_COMPLETED,
-    TASK_FAILED, TASK_STARTED,
+    AUDIT_DEGRADED, AUDIT_RECOVERED, BUDGET_HALTED, BUDGET_WARNING, CAPTURE_SILENT, GATE_REQUIRED,
+    LLM_COMPLETED, OPERATOR_ABORTED, OPERATOR_ANSWERED, OPERATOR_APPROVED, OPERATOR_DECLINED,
+    TASK_COMPLETED, TASK_FAILED, TASK_STARTED,
 )
 
 # status -> (label, kind). kind groups statuses for coloring and for the verdict.
@@ -40,6 +40,8 @@ _STATUS: dict[str, tuple[str, str]] = {
     "invalid_task": ("rejected: invalid task", "blocked"),
     "capability_unavailable": ("unavailable: no tool installed", "failed"),
     "loop_guard": ("skipped: duplicate/limit", "blocked"),
+    "operator_skipped": ("SKIPPED by operator", "skipped"),
+    "operator_unavailable": ("blocked: no operator to answer", "blocked"),
 }
 OK_KINDS = {"ok"}
 
@@ -79,6 +81,8 @@ class EngagementState:
     _tasks: dict[str, TaskView] = field(default_factory=dict)
     _approvals: list[dict] = field(default_factory=list)
     _pending_gates: dict[str, dict] = field(default_factory=dict)
+    _questions: dict[str, dict] = field(default_factory=dict)     # question_id -> question
+    _answers: list[dict] = field(default_factory=list)
     _budget: dict = field(default_factory=lambda: {"spent_usd": 0.0, "warned": False, "halted": False,
                                                    "halt_reason": "", "calls": 0})
     _audit: dict = field(default_factory=lambda: {"state": "ok", "detail": ""})
@@ -90,7 +94,7 @@ class EngagementState:
     def attach(self, event_bus) -> None:
         for t in (TASK_STARTED, TASK_COMPLETED, TASK_FAILED, GATE_REQUIRED, OPERATOR_APPROVED,
                   OPERATOR_DECLINED, OPERATOR_ABORTED, BUDGET_WARNING, BUDGET_HALTED, LLM_COMPLETED,
-                  AUDIT_DEGRADED, AUDIT_RECOVERED):
+                  AUDIT_DEGRADED, AUDIT_RECOVERED, CAPTURE_SILENT, OPERATOR_ANSWERED):
             event_bus.subscribe(t, self.on_event)
 
     def bind_cancel(self, callback) -> None:
@@ -140,6 +144,18 @@ class EngagementState:
                         "approved" if t == OPERATOR_APPROVED else "declined"),
                     "actor": p.get("actor", "operator"), "task_ids": p.get("task_ids", []),
                     "capabilities": p.get("capabilities", []), "at": _now()})
+            elif t == CAPTURE_SILENT:
+                qid = str(p.get("question_id", ""))
+                # A synchronous answer (CLI prompt) can arrive before this event does.
+                if qid and not any(a["question_id"] == qid for a in self._answers):
+                    self._questions[qid] = dict(p)
+            elif t == OPERATOR_ANSWERED:
+                qid = str(p.get("question_id", ""))
+                self._questions.pop(qid, None)
+                self._answers.append({"question_id": qid, "choice": p.get("choice"),
+                                      "value": p.get("value", ""), "actor": p.get("actor", "operator"),
+                                      "reason": p.get("reason", ""), "capability": p.get("capability", ""),
+                                      "automatic": bool(p.get("automatic")), "at": _now()})
             elif t == OPERATOR_ABORTED:
                 self._cancel_requested = self._cancel_requested or "operator abort"
             elif t == LLM_COMPLETED:
@@ -188,6 +204,8 @@ class EngagementState:
                 "running": [t["task_id"] for t in tasks if t["kind"] == "running"],
                 "pending_gates": list(self._pending_gates.values()),
                 "approvals": list(self._approvals),
+                "pending_questions": list(self._questions.values()),
+                "answers": list(self._answers),
                 "budget": dict(self._budget), "audit": dict(self._audit),
                 "cancel_requested": self._cancel_requested,
             }
@@ -201,6 +219,9 @@ class EngagementState:
                              + (f" ({t['failed']}/{t['attempted']} operations failed)"
                                 if t["kind"] == "partial" and t["attempted"] else "")
                              + (f" - {t['reason']}" if t["reason"] and t["kind"] != "partial" else ""))
+        for q in s["pending_questions"]:
+            lines.append(f"AWAITING OPERATOR: {q.get('capability', '?')} capture silent "
+                         f"({q.get('reason', '?')}): {q.get('detail', '')}")
         b = s["budget"]
         if b["halted"]:
             lines.append(f"LLM BUDGET HALTED: {b['halt_reason']}")
@@ -244,7 +265,7 @@ def verdict(summary: dict, state: "EngagementState | None" = None) -> tuple[str,
         reasons.append(f"engagement {summary['status']}")
     if state is not None:
         label = {"failed": "failed", "timed_out": "timed out", "cancelled": "cancelled",
-                 "blocked": "blocked or declined"}
+                 "blocked": "blocked or declined", "skipped": "skipped by the operator"}
         for kind, count in sorted(state.snapshot()["counts"].items()):
             if kind in label:
                 reasons.append(f"{count} task(s) {label[kind]}")

@@ -114,6 +114,19 @@ _SURFACE_VULNS = ObjectiveTemplate(
     gate=True,
 )
 
+# Passive: reads traffic a proxy (Caido) or a HAR export already holds for the target and
+# sends nothing to it. A silent or missing capture asks the operator (wait, import a HAR
+# file, skip, abort) instead of failing quietly. Last in the chain so a capture waiting on
+# the operator never holds up the active objectives. Not used for cidr/asn targets, which
+# have no single host to filter the capture on.
+_TRAFFIC_ANALYSIS = ObjectiveTemplate(
+    id="obj-traffic-analysis",
+    description="Analyze captured HTTP traffic and keep and analyze its JS/CSS/HTML (proxy or HAR) for the target, passively",
+    capabilities=["http_traffic_analysis", "client_asset_analysis"],
+    success_criteria=["at_least_1_observed:web_vulnerability"],
+    gate=False,
+)
+
 _RECON_ONLY = ObjectiveTemplate(
     id="obj-passive-recon",
     description="Gather passive intelligence on the target",
@@ -131,16 +144,16 @@ OBJECTIVE_TEMPLATE_MAP: dict[str, dict[str, list[ObjectiveTemplate]]] = {
         "asn":    [_INTEL_CIDR,   _VULN_IDENTIFY, _EXPLOIT, _CONFIRM],
     },
     "web-surface": {
-        "domain": [_SURFACE_DOMAIN, _SURFACE_VULNS],
-        "ip":     [_INTEL_IP,       _SURFACE_VULNS],
-        "url":    [_INTEL_IP,       _SURFACE_VULNS],
+        "domain": [_SURFACE_DOMAIN, _SURFACE_VULNS, _TRAFFIC_ANALYSIS],
+        "ip":     [_INTEL_IP,       _SURFACE_VULNS, _TRAFFIC_ANALYSIS],
+        "url":    [_INTEL_IP,       _SURFACE_VULNS, _TRAFFIC_ANALYSIS],
         "cidr":   [_INTEL_CIDR,     _SURFACE_VULNS],
         "asn":    [_SURFACE_DOMAIN, _SURFACE_VULNS],
     },
     "api-audit": {
-        "domain": [_SURFACE_DOMAIN, _SURFACE_VULNS],
-        "ip":     [_INTEL_IP,       _SURFACE_VULNS],
-        "url":    [_INTEL_IP,       _SURFACE_VULNS],
+        "domain": [_SURFACE_DOMAIN, _SURFACE_VULNS, _TRAFFIC_ANALYSIS],
+        "ip":     [_INTEL_IP,       _SURFACE_VULNS, _TRAFFIC_ANALYSIS],
+        "url":    [_INTEL_IP,       _SURFACE_VULNS, _TRAFFIC_ANALYSIS],
         "cidr":   [_INTEL_CIDR,     _SURFACE_VULNS],
         "asn":    [_SURFACE_DOMAIN, _SURFACE_VULNS],
     },

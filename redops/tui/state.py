@@ -120,6 +120,10 @@ def status_lines(state) -> list[str]:
     lines.append("audit: " + ("DEGRADED - " + s["audit"]["detail"] if s["audit"]["state"] == "degraded" else "ok"))
     for g in s["pending_gates"]:
         lines.append(f"AWAITING APPROVAL: {g['phase']} ({g['capability']})")
+    for q in s.get("pending_questions", []):
+        lines.append(f"AWAITING OPERATOR: {q.get('capability', '?')} capture silent ({q.get('reason', '?')})")
+    for a in s.get("answers", []):
+        lines.append(f"answered {a['choice']} by {a['actor']} ({a.get('capability', '')})")
     for a in s["approvals"]:
         lines.append(f"{a['decision']} {a['phase']} by {a['actor']} for {len(a['task_ids'])} task(s)")
     if s["cancel_requested"]:

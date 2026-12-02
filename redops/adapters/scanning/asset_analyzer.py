@@ -6,10 +6,10 @@ import subprocess
 from dataclasses import dataclass
 
 from redops.adapters.base import ToolAdapter
-from redops.adapters.results import ErrorKind
 from redops.adapters.scanning.traffic_analyzer import _target_host
 from redops.core.asset_analysis import analyze_asset, classify, mask_secrets
 from redops.core.asset_store import MAX_FILE_BYTES, AssetStore, clean_url
+from redops.core.operator_input import NO_TRAFFIC_FOR_TARGET, NOT_CONFIGURED, SOURCE_ERROR, CaptureSilent
 from redops.core.plugin_registry import PluginRegistry, ToolMetadata
 from redops.core.traffic_analysis import Exchange, host_in_target
 from redops.core.traffic_sources import CaidoSource, TrafficSourceError, load_har
@@ -66,26 +66,49 @@ class AssetAnalyzerAdapter(ToolAdapter):
                 and classify(ex.url, ex.resp_header("content-type")) is not None)
 
     def _load(self, host: str, options: dict) -> tuple[list[Exchange], str]:
+        """The target's asset exchanges. Raises ``CaptureSilent`` (the engine then asks the
+        operator) when there is no capture or it holds no request for the target. A capture
+        with traffic but no JS/CSS/HTML is not silent: the run just has nothing to keep."""
         har = options.get("har_path")
         if har:
-            exchanges = load_har(har, body_limit=MAX_FILE_BYTES)
+            try:
+                exchanges = load_har(har, body_limit=MAX_FILE_BYTES)
+            except TrafficSourceError as exc:
+                raise CaptureSilent(SOURCE_ERROR, f"could not read the HAR file: {exc}", source="har") from None
+            if not any(host_in_target(e.host, host) for e in exchanges):
+                raise CaptureSilent(
+                    NO_TRAFFIC_FOR_TARGET,
+                    f"the HAR file has {len(exchanges)} request(s), none for {host}", source="har")
             return [e for e in exchanges if self._is_asset(e, host)], "har"
-        caido = CaidoSource.from_env()
+        try:
+            caido = CaidoSource.from_env()
+        except TrafficSourceError as exc:
+            raise CaptureSilent(SOURCE_ERROR, str(exc), source="caido") from None
         if caido is None:
-            raise TrafficSourceError(
-                "no capture configured: set har_path (inside the capture directory) "
-                "or REDOPS_CAIDO_URL and REDOPS_CAIDO_TOKEN")
-        return caido.fetch_assets(host, keep=lambda e: self._is_asset(e, host),
-                                  body_limit=MAX_FILE_BYTES), "caido"
+            raise CaptureSilent(
+                NOT_CONFIGURED,
+                "no capture is configured: set REDOPS_CAIDO_URL and REDOPS_CAIDO_TOKEN for a "
+                "running Caido, or import a HAR file from the capture directory")
+        seen_target = False
+
+        def keep(e: Exchange) -> bool:
+            nonlocal seen_target
+            seen_target = seen_target or host_in_target(e.host, host)
+            return self._is_asset(e, host)
+
+        try:
+            kept = caido.fetch_assets(host, keep=keep, body_limit=MAX_FILE_BYTES)
+        except TrafficSourceError as exc:
+            raise CaptureSilent(SOURCE_ERROR, f"could not read from Caido: {exc}", source="caido") from None
+        if not seen_target:
+            # Does not poll: traffic_analyzer already waited out the silence window.
+            raise CaptureSilent(NO_TRAFFIC_FOR_TARGET, f"Caido has no request for {host}", source="caido")
+        return kept, "caido"
 
     def execute(self, target: str, options: dict) -> subprocess.CompletedProcess:
         host = _target_host(target)
         self._results, self._pending, self._third_party = [], [], []
-        try:
-            exchanges, source = self._load(host, options)
-        except TrafficSourceError as exc:
-            self.report.record_failure(ErrorKind.PARSE, str(exc), host)
-            return subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
+        exchanges, source = self._load(host, options)
 
         found: dict[str, dict] = {}
         seen: set[tuple[str, int]] = set()
@@ -124,7 +147,7 @@ class AssetAnalyzerAdapter(ToolAdapter):
         self._results = [{**f, "_key": k} for k, f in found.items()]
         self.report.record_ok()
         if not exchanges:
-            self.report.warn(f"asset_analyzer: no JS, CSS or HTML responses captured for {host}")
+            self.report.warn(f"asset_analyzer: traffic for {host} has no JS, CSS or HTML responses")
         if dropped:
             self.report.warn(f"asset_analyzer: {dropped} asset(s) analyzed but not stored "
                              f"(more than {MAX_PENDING_BYTES // (1024 * 1024)} MB in one run)")

@@ -141,6 +141,42 @@ test("Cockpit: pending gate is answered with y/n, steer and cancel go to the bri
   expect(b.called("cancel")).toHaveLength(1)
 })
 
+test("Cockpit: a silent capture is answered with w/i/s/a, HAR path typed in", async () => {
+  const b = baseBridge()
+  const question = {
+    question_id: "q-1", kind: "capture_silent", reason: "not_configured", detail: "no capture is configured",
+    options: ["wait", "import_har", "skip", "abort"], capability: "http_traffic_analysis", target: "app.test",
+    option_labels: { wait: "wait and poll the capture again", import_har: "import a HAR file from the capture directory" },
+  }
+  b.handlers.snapshot = () => snapshot({ questions: [question] })
+  b.handlers.answer = (p) => ({ choice: p.choice })
+  b.handlers.steer = () => ({ sent: true })
+  const { app, frame, key, type } = await boot(b)
+  app.select("eng-1")
+  app.navigate("cockpit")
+  const f = await frame()
+  expect(f).toContain("CAPTURE SILENT")
+  expect(f).toContain("not_configured")
+  expect(f).toContain("wait and poll the capture again")
+  await key("w")
+  expect(b.called("answer")[0].params).toEqual({ engagement_id: "eng-1", question_id: "q-1", choice: "wait", value: "" })
+  await key("s")
+  expect(b.called("answer")[1].params.choice).toBe("skip")
+  await key("i")
+  await type("app.har")
+  await key("return")
+  expect(b.called("answer")[2].params).toEqual({ engagement_id: "eng-1", question_id: "q-1", choice: "import_har", value: "app.har" })
+  expect(b.called("steer")).toHaveLength(0)
+  // ctrl+s still steers while a question is pending
+  await key("s", { ctrl: true })
+  await type("focus on /api")
+  await key("return")
+  expect(b.called("steer")[0].params.instruction).toBe("focus on /api")
+  expect(b.called("answer")).toHaveLength(3)
+  await key("a")
+  expect(b.called("answer")[3].params.choice).toBe("abort")
+})
+
 test("Cockpit never shows a partial/degraded run as complete", async () => {
   const b = baseBridge()
   b.handlers.snapshot = () =>

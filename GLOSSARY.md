@@ -88,6 +88,10 @@ _Avoid_: treating this as the same thing as the orchestrator's objective below â
 **Gate**:
 An operator-approval checkpoint. Can apply to a whole Objective or to a single investigation Step.
 
+**Operator question**:
+A decision other than approve/decline that a running task needs from the operator, raised by an adapter (`OperatorInputRequired`, e.g. `CaptureSilent`) and held by `OperatorInputBroker` until answered. Only the asking task waits.
+_Avoid_: calling it a Gate; a gate decides whether a phase may run, a question decides what a task does next.
+
 ### Investigation
 
 **FindingQueue**:

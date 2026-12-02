@@ -21,7 +21,7 @@ from redops.persistence import KERNEL, store_path
 from redops.preflight import Confirmation, ConfirmationRequired, build_preflight
 from redops.runbooks.library import get_runbook
 
-from tests.fixture_support import FixtureSite, offline_runtime
+from tests.fixture_support import FixtureSite, import_fixture_har, offline_runtime
 
 TARGET = "127.0.0.1"
 RUNBOOK = "web-surface"
@@ -50,7 +50,7 @@ class TestEndToEndAgainstLocalFixture(unittest.TestCase):
             (orch.approve_gate if approve else orch.decline_gate)(event.engagement_id, phase)
         return runtime.run_engagement(target=TARGET, scope_definition=self.scope,
                                       scope_path=self.dir / "scope.yaml", runbook=RUNBOOK, gate_handler=gate,
-                                      confirmation=confirmation)
+                                      question_handler=import_fixture_har, confirmation=confirmation)
 
     def test_full_engagement_is_previewed_confirmed_approved_persisted_reported_and_replayable(self):
         with offline_runtime(self.dir, self.site.port) as llm:
@@ -91,6 +91,9 @@ class TestEndToEndAgainstLocalFixture(unittest.TestCase):
             report = json.loads(Path(summary["report"]).read_text())
             self.assertTrue(report["findings"])
             self.assertTrue(any(f.get("producing_tool") == "owasp_checker" for f in report["findings"]))
+            # the runbook's traffic objective asked (no capture configured), the operator
+            # imported the HAR, and the passive analyzer reported on it
+            self.assertTrue(any(f.get("producing_tool") == "traffic_analyzer" for f in report["findings"]))
 
             # 6. audit ledger is intact, records the preflight and the approval
             ledger_path = Path(get_settings().operator_log_path)
@@ -98,6 +101,8 @@ class TestEndToEndAgainstLocalFixture(unittest.TestCase):
             text = ledger_path.read_text()
             self.assertIn("engagement_preflight", text)
             self.assertIn("OperatorApproved", text)
+            self.assertIn("operator_question", text)
+            self.assertIn("e2e-operator", text)
 
             # 7. replay: ordered timeline of what ran, rebuildable into a plan
             log = ReplayLog.from_path(store_path(get_settings(), KERNEL))
@@ -105,8 +110,13 @@ class TestEndToEndAgainstLocalFixture(unittest.TestCase):
             caps = [o.capability_id for o in ops]
             self.assertEqual(caps[0], "port_scan")
             self.assertLess(caps.index("port_scan"), caps.index("web_vuln_scan"))
+            self.assertEqual(caps[-2:], ["http_traffic_analysis", "client_asset_analysis"])   # last objective of the chain
             self.assertTrue(all(o.target == TARGET for o in ops))
-            self.assertEqual([p["capability_id"] for p in log.rebuild_plan(eid)], caps)
+            # the attempt that stopped to ask the operator is in the timeline, not in the rebuilt plan
+            asked = [o for o in ops if o.status == "awaiting_operator"]
+            self.assertEqual([o.capability_id for o in asked], ["http_traffic_analysis"])
+            self.assertEqual([p["capability_id"] for p in log.rebuild_plan(eid)],
+                             [o.capability_id for o in ops if o.status != "awaiting_operator"])
 
     def test_declined_gate_blocks_the_gated_phase_but_not_the_rest(self):
         with offline_runtime(self.dir, self.site.port):
@@ -117,6 +127,25 @@ class TestEndToEndAgainstLocalFixture(unittest.TestCase):
             self.assertIn("port_scan", caps)
             self.assertNotIn("web_vuln_scan", caps)
             self.assertGreater(summary["total_findings"], 0)  # the ungated phases still produced results
+
+    def test_unanswered_silent_capture_is_skipped_openly_not_silently(self):
+        # No question handler: the analyzer is skipped under a named actor, the objective is
+        # SKIPPED (not failed), and the verdict says the run is not complete.
+        from redops.operator_view import EngagementState, verdict
+        with offline_runtime(self.dir, self.site.port):
+            plan = self.plan()
+            state = EngagementState()
+            summary = runtime.run_engagement(
+                target=TARGET, scope_definition=self.scope, scope_path=self.dir / "scope.yaml", runbook=RUNBOOK,
+                gate_handler=lambda e, o: o.approve_gate(e.engagement_id, e.payload.get("phase")),
+                confirmation=Confirmation(plan.digest, "e2e-test"), state=state)
+            self.assertEqual(summary["status"], "complete")
+            self.assertEqual(summary["failed_objectives"], [])
+            outcome, reasons = verdict(summary, state)
+            self.assertEqual(outcome, "INCOMPLETE")
+            self.assertIn("1 task(s) skipped by the operator", reasons)
+            self.assertEqual([a["actor"] for a in state.snapshot()["answers"]], [runtime.UNATTENDED_ACTOR])
+            self.assertIn(runtime.UNATTENDED_ACTOR, Path(get_settings().operator_log_path).read_text())
 
     def test_out_of_scope_port_is_never_contacted(self):
         with offline_runtime(self.dir, self.site.port):
