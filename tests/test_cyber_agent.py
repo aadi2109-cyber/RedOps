@@ -182,6 +182,38 @@ class TestCyberAgentRetry(unittest.TestCase):
         from redops.core.cyber_agent import _MAX_REPLY_TOKENS
         self.assertGreaterEqual(_MAX_REPLY_TOKENS, 1000)
 
+    def _done_agent(self, completed):
+        router = MagicMock()
+        router.route.return_value = _cloud_decision()
+        provider = MagicMock()
+        provider.complete.return_value = MagicMock(text='{"done": true, "summary": "nothing more to do"}')
+        agent, engine, memory = _make_agent(router)
+        agent._make_provider = lambda d: provider
+        memory.get_completed_capabilities.return_value = set(completed)
+        return agent, provider
+
+    def _run_caps(self, agent, caps):
+        objective = MagicMock(id="obj-3", description="d", done_when="x", capabilities=caps)
+        return asyncio.run(agent.run_objective(objective, MagicMock(), "e", "localhost", "domain", "g"))
+
+    def test_done_is_completion_when_earlier_runs_covered_the_objective(self):
+        agent, provider = self._done_agent({"web_param_discovery", "web_vuln_scan"})
+        report = self._run_caps(agent, ["web_param_discovery", "web_vuln_scan"])
+        self.assertEqual(report.status, "completed")
+        self.assertIn("already covered by earlier runs", report.summary)
+
+    def test_done_is_a_failure_naming_what_was_never_run(self):
+        agent, provider = self._done_agent({"web_param_discovery"})
+        report = self._run_caps(agent, ["web_param_discovery", "vuln_scan"])
+        self.assertEqual(report.status, "failed")
+        self.assertIn("without any tool running successfully", report.summary)
+        self.assertIn("not run: vuln_scan", report.summary)
+
+    def test_done_with_nothing_ever_run_is_a_failure(self):
+        agent, provider = self._done_agent(set())
+        report = self._run_caps(agent, ["vuln_scan"])
+        self.assertEqual(report.status, "failed")
+
     def test_single_hiccup_does_not_end_objective_early(self):
         """The old code: ANY None choice -> immediate break, objective marked
         done/failed based on whatever ran so far. Now one bad call among good

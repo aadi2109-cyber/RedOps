@@ -303,12 +303,17 @@ class CyberAgent:
 
             if choice.get("done"):
                 if successful_runs == 0:
-                    # An LLM "done" with no tool having run is not completion.
-                    report.status = "failed"
-                    report.summary = (
-                        "LLM declared the objective done without any tool running successfully"
-                    )
-                    logger.warning("[CyberAgent] %s: %s", obj_id, report.summary)
+                    # "Done" with nothing run is completion only when earlier objectives already
+                    # ran every capability of this one that can run; otherwise it is a failure.
+                    covered, why = self._covered_by_earlier_runs(caps, engagement_id, target_type)
+                    if not covered:
+                        report.status = "failed"
+                        report.summary = f"LLM declared the objective done without any tool running successfully{why}"
+                        logger.warning("[CyberAgent] %s: %s", obj_id, report.summary)
+                        break
+                    report.status = "completed"
+                    report.summary = f"already covered by earlier runs{why}: {choice.get('summary', '')}".rstrip(": ")
+                    logger.info("[CyberAgent] Objective %s: %s", obj_id, report.summary)
                     break
                 report.status = "completed"
                 report.summary = choice.get("summary", "Objective complete")
@@ -424,6 +429,28 @@ class CyberAgent:
             else:
                 report.summary = f"No successful tool runs ({len(report.tool_calls)} attempted: {attempted})"
         return report
+
+    def _covered_by_earlier_runs(self, caps: list[str], engagement_id: str, target_type: str) -> tuple[bool, str]:
+        """(covered, note). Covered: the objective names capabilities, at least one has already
+        completed this engagement, and every one that has not is unavailable here. The note
+        lists what is still pending or unavailable."""
+        if not caps:
+            return False, ""
+        try:
+            done = set(self._memory.get_completed_capabilities(engagement_id))
+        except Exception:
+            done = set()
+        pending, unavailable = [], []
+        for cap in caps:
+            if cap in done:
+                continue
+            (unavailable if self._unavailable_reason(cap, target_type) else pending).append(cap)
+        note = ""
+        if pending:
+            note += f"; not run: {', '.join(pending)}"
+        if unavailable:
+            note += f"; unavailable: {', '.join(unavailable)}"
+        return bool(done & set(caps)) and not pending, note
 
     async def _run_fixed_objective(self, objective, caps: list[str], engagement, engagement_id: str,
                                    target_type: str) -> ObjectiveReport:
