@@ -7,6 +7,7 @@ Bump `version` in `pyproject.toml` in the same commit.
 ## Unreleased
 
 ### Added
+- Client asset store and analysis: new passive `client_asset_analysis` capability (adapter `asset_analyzer`) that keeps the target's captured JS, CSS, HTML and source maps (whole bodies up to 5 MB, masked before writing, content-addressed under `REDOPS_ASSET_DIR`, indexed in the new `k_assets` table, kernel migration v4) and reports `exposed_secret` and `client_side_vulnerability` findings: leaked keys, DOM XSS candidates, postMessage without origin checks, tokens in web storage, source maps, internal hosts, missing SRI, `target=_blank`, and inline scripts under `'unsafe-inline'`. Unchanged files are not reported twice. New `CaidoSource.fetch_assets`. See `docs/traffic-analyzer.md`.
 - HTTP traffic analyzer: new passive `http_traffic_analysis` capability (adapter `traffic_analyzer`) that analyzes traffic captured by a proxy, read from a running Caido (`caido-cli`) over GraphQL or from a HAR file in the capture directory. Reports missing security headers, cookie flags, CORS misconfiguration, secrets and credentials in URLs/bodies, cleartext credentials, version disclosure and stack traces, only for the target host, without storing secret values. It sends nothing to the target and is not in any runbook chain yet. See `docs/traffic-analyzer.md`.
 - `host_discovery` now has an adapter (`nmap_discovery`, `nmap -sn`), so CIDR runbook chains can find live hosts
   before port scanning. It reports `live_host` findings and needs only the `nmap` binary.

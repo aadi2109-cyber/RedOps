@@ -186,7 +186,7 @@ def sanitize_options(capability_id: str, options: dict, opsec_level: str) -> lis
             if len(options["urls"]) != before:
                 notes.append(f"dropped {before - len(options['urls'])} non-http url(s)")
 
-    elif capability_id == "http_traffic_analysis":
+    elif capability_id in ("http_traffic_analysis", "client_asset_analysis"):
         # The capture path is operator-supplied, never LLM-supplied, but it is
         # still confined here so no caller can point the adapter outside the
         # capture directory.

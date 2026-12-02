@@ -35,6 +35,7 @@ KNOWN_TOOLS: dict[str, ToolSpec] = {
     "form_crawler":   ToolSpec("", []),   # pure Python, always available
     "owasp_checker":  ToolSpec("", []),   # pure Python, always available
     "traffic_analyzer": ToolSpec("", []),  # pure Python, reads captures (HAR / Caido)
+    "asset_analyzer": ToolSpec("", []),    # pure Python, stores/analyzes captured JS/CSS/HTML
 }
 
 _SHEBANG_ERRORS = ("no such file or directory", "exec format error", "bad interpreter")

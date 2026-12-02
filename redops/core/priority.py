@@ -14,6 +14,7 @@ SEVERITY_WEIGHT = {"critical": 1.0, "high": 0.8, "medium": 0.5, "low": 0.2, "inf
 EXPLOITABILITY = {
     "vulnerability": 0.8,
     "credential": 0.9,
+    "exposed_secret": 0.9,
     "web_form": 0.6,
     "web_param": 0.6,
     "web_path": 0.3,
