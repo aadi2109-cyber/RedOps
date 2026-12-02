@@ -123,6 +123,47 @@ class TestCyberAgentRetry(unittest.TestCase):
         from redops.core.cyber_agent import _MAX_CONSECUTIVE_FAILURES
         self.assertEqual(provider.complete.call_count, _MAX_CONSECUTIVE_FAILURES)
 
+    def _run(self, agent):
+        objective = MagicMock(id="obj-2", description="desc", done_when="done")
+        return asyncio.run(
+            agent.run_objective(objective, MagicMock(), "eng-1", "localhost", "domain", "goal")
+        )
+
+    def test_summary_includes_offending_tool_and_allowed_list(self):
+        router = MagicMock()
+        router.route.return_value = _cloud_decision()
+        provider = MagicMock()
+        provider.complete.return_value = MagicMock(text='{"tool": "burp_suite", "options": {}}')
+        agent, engine, memory = _make_agent(router)
+        agent._make_provider = lambda d: provider
+        report = self._run(agent)
+        self.assertIn("unknown tool 'burp_suite'", report.summary)
+        self.assertIn("allowed: port_scan", report.summary)
+
+    def test_summary_includes_unparseable_reply_text(self):
+        router = MagicMock()
+        router.route.return_value = _cloud_decision()
+        provider = MagicMock()
+        provider.complete.return_value = MagicMock(text='{"tool_name": "port_scan"}')
+        agent, engine, memory = _make_agent(router)
+        agent._make_provider = lambda d: provider
+        report = self._run(agent)
+        self.assertIn('missing "tool"', report.summary)
+        self.assertIn('{"tool_name": "port_scan"}', report.summary)
+
+    def test_no_available_tool_fails_without_asking_the_model(self):
+        router = MagicMock()
+        router.route.return_value = _cloud_decision()
+        provider = MagicMock()
+        agent, engine, memory = _make_agent(router)
+        agent._make_provider = lambda d: provider
+        agent._planner.permits.return_value = "excluded by the runbook"
+        report = self._run(agent)
+        self.assertEqual(report.status, "failed")
+        self.assertIn("No tool is available", report.summary)
+        self.assertIn("port_scan: excluded by the runbook", report.summary)
+        provider.complete.assert_not_called()
+
     def test_single_hiccup_does_not_end_objective_early(self):
         """The old code: ANY None choice -> immediate break, objective marked
         done/failed based on whatever ran so far. Now one bad call among good

@@ -247,6 +247,12 @@ class CyberAgent:
             return await self._run_fixed_objective(objective, caps, engagement, engagement_id, target_type)
 
         report = ObjectiveReport(objective_id=obj_id, status="failed")
+        if not self._available_names(target_type):
+            # Nothing the model could name is runnable: asking it only invites invented tool names.
+            reasons = "; ".join(f"{t['tool']}: {why}" for t, why in self._tool_catalog(target_type))
+            report.summary = f"No tool is available for this engagement ({reasons})"
+            logger.warning("[CyberAgent] %s: %s", obj_id, report.summary)
+            return report
         all_findings: list = []
         consecutive_failures = 0
         successful_runs = 0  # tools that actually ran (success or zero_results)
@@ -307,10 +313,11 @@ class CyberAgent:
                     f"tool name. Valid tool names: {', '.join(self._available_names(target_type))}."
                 )
                 consecutive_failures += 1
-                last_problem = f"unknown tool {sanitize_untrusted(tool_name, 60)!r}"
+                allowed = ", ".join(self._available_names(target_type)) or "(none)"
+                last_problem = f"unknown tool {sanitize_untrusted(tool_name, 60)!r}; allowed: {allowed}"
                 logger.warning(
-                    "[CyberAgent] Unknown tool '%s', skipping (failure %d/%d)",
-                    tool_name, consecutive_failures, _MAX_CONSECUTIVE_FAILURES,
+                    "[CyberAgent] Unknown tool '%s' (allowed: %s), skipping (failure %d/%d)",
+                    tool_name, allowed, consecutive_failures, _MAX_CONSECUTIVE_FAILURES,
                 )
                 if consecutive_failures >= _MAX_CONSECUTIVE_FAILURES:
                     break
@@ -612,7 +619,12 @@ class CyberAgent:
                 result = provider.complete(prompt, decision.model, options)
             except LLMTransportError as exc:
                 result = self._fallback_to_local(exc, prompt, options)
-            return self._parse_choice_checked(result.text)
+            choice, error = self._parse_choice_checked(result.text)
+            if choice is None:
+                snippet = sanitize_untrusted(" ".join(str(result.text or "").split()), 160) or "(empty reply)"
+                logger.warning("[CyberAgent] Unusable LLM reply (%s): %s", error, snippet)
+                error = f"{error}; reply was: {snippet}"
+            return choice, error
         except BudgetExceeded:
             raise  # not a transient failure: run_objective stops the objective
         except LLMTransportError as exc:
