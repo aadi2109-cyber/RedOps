@@ -81,7 +81,6 @@ module = [
     "redops.models.finding",
     "redops.models.phase_result",
     "redops.operator_view",
-    "redops.orchestrator.state_machine",
     "redops.persistence",
     "redops.reporting.report",
     "redops.runtime"
