@@ -20,6 +20,8 @@ No test needs external network access, external tools (`nmap`, `ffuf`, ...), an 
 | Budget, evidence/replay provenance, persistence, audit ledger | `test_budget.py`, `test_evidence_provenance.py`, `test_persistence.py`, `test_ledger*.py` |
 | Operator preview, confirmation, approvals, status | `test_operator_view.py` |
 | Whole engagement: preview, confirm, approve, run, evidence, report, replay | `test_e2e_fixture.py` |
+| No-LLM mode: no model is reached, every objective runs, what did not run is named, goal check falls back | `test_no_llm_mode.py` |
+| Handoff package: grouping, evidence, not-covered list, the CLI rebuilds what the run wrote, ids cannot leave the folder | `test_handoff_report.py`, `test_tui_bridge.py` (`TestFindingsAndExport`) |
 | Passive traffic analysis: HAR/Caido sources, capture-dir confinement, target-only findings, no secrets or tokens in output | `test_traffic_analyzer.py` |
 | Continuous traffic analysis: endpoint model, identities, IDOR / access-control / SSRF candidates, Caido cursor, no double reporting, no values or credentials stored | `test_traffic_access.py` |
 | Client asset store and analysis: masking at rest, versions and caps, third-party index without bodies, client-side checks, no secrets in findings or on disk | `test_asset_store.py` |
