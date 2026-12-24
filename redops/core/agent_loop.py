@@ -28,6 +28,8 @@ class EngagementResult:
     duration_seconds: float
     cost_summary: dict
     failed_objectives: list[str] = field(default_factory=list)
+    # Capabilities of an objective that never ran, with the reason: {objective, capability, reason}.
+    unrun_capabilities: list[dict] = field(default_factory=list)
 
 
 class AgentLoop:
@@ -72,6 +74,8 @@ class AgentLoop:
         start = time.monotonic()
         phases_completed: list[str] = []
         all_findings: list = []
+        unrun: list[dict] = []
+        failed_objectives: list[str] = []
 
         # Notify orchestrator of engagement start so it builds objectives
         if self._orchestrator:
@@ -104,6 +108,13 @@ class AgentLoop:
                 break
 
             plan = await self._plan(engagement, target_type, engagement_id)
+
+            # Nothing in the active objective can run any more: settle it (naming what did not run)
+            # and move to the next objective instead of ending the whole engagement.
+            if (not plan.tasks and plan.parallel_group is None and not plan.gate_required
+                    and self._settle_objective(engagement_id, target_type, unrun, failed_objectives)):
+                iteration += 1
+                continue
 
             if self._should_exit(plan, iteration):
                 break
@@ -146,15 +157,6 @@ class AgentLoop:
                 self._failure_count += 1
                 await self._maybe_escalate(engagement_id, plan, results)
 
-            # Objective success check
-            if self._orchestrator:
-                obj = self._orchestrator.get_active_objective()
-                if obj and self._objective_criteria_met(obj, all_findings):
-                    obj.status = "COMPLETE"
-                    advanced = self._orchestrator.advance_objective(engagement_id)
-                    if not advanced:
-                        break  # All objectives complete
-
             iteration += 1
 
         duration = time.monotonic() - start
@@ -163,13 +165,39 @@ class AgentLoop:
             status=(
                 "goal_achieved" if self._goal_achieved
                 else "aborted" if self._aborted
+                else "failed" if failed_objectives
+                else "partial" if unrun
                 else "complete"
             ),
             phases_completed=phases_completed,
             total_findings=len(all_findings),
             duration_seconds=duration,
             cost_summary={},
+            failed_objectives=failed_objectives,
+            unrun_capabilities=unrun,
         )
+
+    def _settle_objective(self, engagement_id: str, target_type, unrun: list, failed: list) -> bool:
+        """The active objective has nothing left to run: record what never ran and why, close it
+        (FAILED when none of its capabilities ran) and advance. False when there is no next objective."""
+        obj = self._orchestrator.get_active_objective() if self._orchestrator else None
+        if obj is None:
+            return False
+        ttype = str(target_type.value) if hasattr(target_type, "value") else str(target_type)
+        wanted = list(getattr(obj, "capabilities", None) or [])
+        done = self._memory.get_completed_capabilities(engagement_id)
+        missing = [c for c in wanted if c not in done]
+        for cap_id in missing:
+            unrun.append({"objective": obj.description, "capability": cap_id,
+                          "reason": self._planner.why_not_runnable(cap_id, ttype, done) or "did not complete"})
+        status, reason = "COMPLETE", ""
+        if wanted and len(missing) == len(wanted):
+            reason = "no capability could run: " + "; ".join(
+                f"{u['capability']} ({u['reason']})" for u in unrun[-len(missing):])
+            status = "FAILED"
+            obj.failure_reason = reason
+            failed.append(f"{obj.description}: {reason}")
+        return self._orchestrator.advance_objective(engagement_id, status=status, reason=reason)
 
     async def _run_with_cyber_agent(
         self,

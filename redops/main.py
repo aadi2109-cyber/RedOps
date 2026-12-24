@@ -192,6 +192,17 @@ def _stdin_is_tty() -> bool:
     return sys.stdin.isatty()
 
 
+def _apply_no_llm(no_llm: bool) -> None:
+    """`--no-llm` is REDOPS_LLM_ENABLED=false for this process, so the preview, the run and every reader agree."""
+    if no_llm:
+        import os
+        from redops.config import get_settings as _gs
+        os.environ["REDOPS_LLM_ENABLED"] = "false"
+        _gs.cache_clear()
+        log_line("INFO", "LLM OFF (--no-llm): no model is called; any --goal text is ignored and the "
+                         "runbook templates and default planner order are used")
+
+
 def _build_plan(target: str, scope: Path, runbook: str):
     from redops.preflight import build_preflight
     from redops.runbooks.library import get_runbook
@@ -212,8 +223,10 @@ def plan(
     scope: Path = typer.Option(..., "--scope", exists=True, file_okay=True, dir_okay=False),
     runbook: str = typer.Option("full-pentest", "--runbook", help="Runbook ID"),
     as_json: bool = typer.Option(False, "--json", help="Print the plan as JSON"),
+    no_llm: bool = typer.Option(False, "--no-llm", help="Plan for a run that calls no model"),
 ) -> None:
     """Show what an engagement would do, without sending anything. Exit 1 if the target is out of scope."""
+    _apply_no_llm(no_llm)
     p = _build_plan(target, scope, runbook)
     typer.echo(json.dumps(p.to_dict(), indent=2) if as_json else p.render())
     if not p.target_in_scope:
@@ -228,8 +241,11 @@ def start(
     goal: str = typer.Option("", "--goal", help="Goal description for the engagement"),
     engagement_id: str | None = typer.Option(None, "--engagement-id"),
     yes: bool = typer.Option(False, "--yes", help="Confirm active probes without prompting (for automation)"),
+    no_llm: bool = typer.Option(False, "--no-llm", help="Call no model: runbook templates and the default planner order"),
 ) -> None:
     import sys
+
+    _apply_no_llm(no_llm)
 
     from redops.operator_view import EngagementState, verdict
     from redops.preflight import Confirmation, ConfirmationRequired

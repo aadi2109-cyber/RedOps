@@ -41,9 +41,14 @@ _COST_PER_1K = {
 }
 
 
+class LLMDisabled(RuntimeError):
+    """A model call was attempted while the engagement runs with the LLM switched off."""
+
+
 class LLMRouter:
     def __init__(self, settings, event_bus=None, budget=None) -> None:
         self.settings = settings
+        self.enabled = bool(getattr(settings, "llm_enabled", True))
         self._event_bus = event_bus
         self.budget = budget  # BudgetService; every provider handed out is wrapped by it
 
@@ -52,6 +57,8 @@ class LLMRouter:
         return bool(self.budget is not None and self.budget.halted())
 
     def route(self, request: RoutingRequest) -> RoutingDecision:
+        if not self.enabled:
+            raise LLMDisabled("the LLM is switched off for this engagement (llm_enabled=false)")
         decision = self._decide(request)
         if self._event_bus:
             self._event_bus.publish(Event(
@@ -118,6 +125,8 @@ class LLMRouter:
 
     def get_provider(self, route: str):
         """Provider for ``route``, wrapped so every call is budget-checked and accounted."""
+        if not self.enabled:
+            raise LLMDisabled("the LLM is switched off for this engagement (llm_enabled=false)")
         provider, billable = self._build_provider(route)
         if self.budget is None:
             return provider

@@ -70,7 +70,7 @@ class DecisionEngine:
             
         return scores
 
-    def verify_condition(self, finding_data: str, condition: str, model: str | None = None) -> float:
+    def verify_condition(self, finding_data: str, condition: str, model: str | None = None) -> float | None:
         """
         Uses Laya to verify if a finding satisfies a condition.
         """
@@ -93,4 +93,4 @@ class DecisionEngine:
             return decision.get("probabilities", {}).get("Yes", 0.0)
         except Exception as e:
             logger.error("Condition verification failed: %s", e)
-            return 0.0
+            return None  # unknown: the caller falls back to its deterministic check

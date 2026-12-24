@@ -68,6 +68,9 @@ class Settings(BaseSettings):
     openrouter_api_key: str | None = Field(default=None, repr=False)
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     llm_cloud_fallback_policy: str = "warn_and_fallback"
+    # False (REDOPS_LLM_ENABLED=false or `--no-llm`): no model is built or called. Goal text is
+    # ignored, objectives come from the runbook templates and the planner keeps its default order.
+    llm_enabled: bool = True
     phase_failure_policy: str = "halt"
     scope_enforce_ports: bool = True
     # Passive traffic analyzer: seconds with no captured request for the target before

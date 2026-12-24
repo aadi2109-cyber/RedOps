@@ -249,6 +249,11 @@ def verdict(summary: dict, state: "EngagementState | None" = None) -> tuple[str,
         reasons.append(f"objective failed: {str(f)[:160]}")
     if len(failed) > 3:
         reasons.append(f"{len(failed) - 3} more objective(s) failed")
+    unrun = summary.get("unrun_capabilities") or []
+    for u in unrun[:3]:
+        reasons.append(f"not run: {u['capability']} ({u['reason']})")
+    if len(unrun) > 3:
+        reasons.append(f"{len(unrun) - 3} more capability(ies) not run")
     audit = summary.get("audit") or {}
     if audit.get("health", {}).get("state") == "degraded":
         reasons.append("audit degraded")
