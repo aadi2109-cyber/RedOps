@@ -376,6 +376,7 @@ class Bridge:
                     "scope_path": run.scope_path if run else "",
                     "runbook_gates": stage_gates,
                     "report": (run.summary.get("report") or "") if run else "",
+                    "report_md": (run.summary.get("report_md") or "") if run else "",
                     "report_error": (run.summary.get("report_error") or "") if run else ""})
         if run is not None and run.state is not None:
             snap = run.state.snapshot()
@@ -446,6 +447,38 @@ class Bridge:
                                                                          "actor": ACTOR}))
         return {"sent": True}
 
+    _EVIDENCE_CAP = 3000
+
+    def m_findings(self, engagement_id: str) -> dict:
+        """The engagement's findings the way the handoff report groups them: issues to work on
+        (confirmed first) and plain attack-surface facts, each with its evidence and how to look again."""
+        from redops.reporting.package import build_report, package_dir
+        from redops.reporting.report import finding_dict
+        if not engagement_id:
+            raise ValueError("no engagement selected")
+        settings = _settings()
+        report, _ = build_report(engagement_id, settings, findings=self._findings(engagement_id), audit={})
+
+        def row(f) -> dict:
+            d = finding_dict(f)
+            blob = json.dumps(d.pop("evidence"), indent=2, default=str)
+            d["evidence_text"] = blob[:self._EVIDENCE_CAP]
+            d["evidence_truncated"] = len(blob) > self._EVIDENCE_CAP
+            d["short_id"] = f.short_id
+            d["location"] = f.location
+            return d
+
+        return {"engagement_id": engagement_id, "issues": [row(f) for f in report.issues],
+                "surface": [row(f) for f in report.surface], "run": report.run,
+                "not_covered": report.not_covered[:25], "dir": str(package_dir(settings, engagement_id))}
+
+    def m_export(self, engagement_id: str) -> dict:
+        """Write report.md, findings.json and summary.json for the engagement and return their paths."""
+        from redops.reporting.package import export_engagement
+        if not engagement_id:
+            raise ValueError("no engagement selected")
+        return export_engagement(engagement_id, _settings(), findings=self._findings(engagement_id))
+
     def m_audit(self, engagement_id: str = "") -> dict:
         """Ledger verification plus, for a live run, its audit health and approval records."""
         from redops.kernel.ledger import verify_ledger
@@ -495,7 +528,8 @@ class Bridge:
         self._orchestrators.pop(run.engagement_id, None)
         self.write({"push": "run_finished", "data": {"engagement_id": run.engagement_id, "status": run.status,
                                                      "outcome": run.outcome, "reasons": run.reasons,
-                                                     "report": run.summary.get("report")}})
+                                                     "report": run.summary.get("report"),
+                                                     "report_md": run.summary.get("report_md")}})
 
     def _on_gate(self, run: Run, event, orchestrator) -> None:
         p = event.payload or {}

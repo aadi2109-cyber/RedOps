@@ -16,7 +16,7 @@ export interface Ctx {
   select(engagementId: string): void
 }
 
-export type PageId = "cockpit" | "stream" | "scope" | "audit"
+export type PageId = "cockpit" | "stream" | "scope" | "audit" | "findings"
 
 export abstract class Page {
   abstract readonly id: PageId

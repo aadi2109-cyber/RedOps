@@ -350,6 +350,24 @@ class Planner:
             return f"needs opsec level {capability.opsec_min} or higher (runbook is {opsec_level})"
         return ""
 
+    def why_not_runnable(self, cap_id: str, target_type: str, completed: list[str]) -> str:
+        """Why `cap_id` has not run and cannot run now ("" when nothing stands in its way)."""
+        try:
+            capability = get_capability(cap_id)
+        except KeyError:
+            return "unknown capability"
+        why = self.permits(capability, target_type)
+        if why:
+            return why
+        waiting = [r for r in capability.requires if r not in completed]
+        if waiting:
+            return "waiting on " + ", ".join(waiting)
+        runbook = self._runbook
+        opsec_policy = get_policy(getattr(runbook, "opsec_level", "NORMAL") if runbook else "NORMAL")
+        if self._registry.resolve(cap_id, target_type, opsec_policy) is None:
+            return "no installed tool provides it"
+        return ""
+
     def make_task(
         self,
         capability,

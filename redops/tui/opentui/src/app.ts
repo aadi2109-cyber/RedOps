@@ -2,6 +2,7 @@ import { BoxRenderable, TextRenderable, createCliRenderer } from "@opentui/core"
 import type { CliRenderer, KeyEvent } from "@opentui/core"
 import { AuditPage } from "./pages/audit"
 import { CockpitPage } from "./pages/cockpit"
+import { FindingsPage } from "./pages/findings"
 import { ScopePage } from "./pages/scope"
 import { StreamPage } from "./pages/stream"
 import { Page, type Ctx, type PageId } from "./page"
@@ -10,11 +11,11 @@ import type { Bridge } from "./protocol"
 import { C } from "./theme"
 import { bolded, dim, ledgerBadge, plain, styled, type AuditInfo } from "./view"
 
-const ORDER: PageId[] = ["cockpit", "stream", "scope", "audit"]
+const ORDER: PageId[] = ["cockpit", "stream", "scope", "audit", "findings"]
 
 export class App implements Ctx {
   engagementId = ""
-  pages: { cockpit: CockpitPage; stream: StreamPage; scope: ScopePage; audit: AuditPage }
+  pages: { cockpit: CockpitPage; stream: StreamPage; scope: ScopePage; audit: AuditPage; findings: FindingsPage }
   current: PageId = "scope"
   modal: PlanModal | null = null
   private nav: TextRenderable
@@ -38,6 +39,7 @@ export class App implements Ctx {
       stream: new StreamPage(this),
       scope: new ScopePage(this),
       audit: new AuditPage(this),
+      findings: new FindingsPage(this),
     }
     for (const id of ORDER) this.body.add(this.pages[id].root)
     root.add(this.nav)
@@ -133,7 +135,7 @@ export class App implements Ctx {
       const incomplete = data.outcome !== "complete"
       this.notify(
         `${data.engagement_id}: ${data.status}${incomplete ? ` (${data.outcome}: ${(data.reasons ?? []).join("; ")})` : ""}` +
-          (data.report ? ` · report ${data.report}` : ""),
+          (data.report_md || data.report ? ` · report ${data.report_md || data.report} (5 Findings)` : ""),
         incomplete ? "warn" : "info",
       )
     } else if (name === "gate") {
@@ -156,7 +158,7 @@ export class App implements Ctx {
       return
     }
     if (k.name === "q" && !k.ctrl) return this.quit()
-    if (/^[1-4]$/.test(k.name) && !k.ctrl) {
+    if (/^[1-5]$/.test(k.name) && !k.ctrl) {
       this.navigate(ORDER[Number(k.name) - 1])
       return
     }
@@ -193,7 +195,7 @@ export class App implements Ctx {
     const hints = this.modal ? this.modal.keys() : this.page().keys()
     const line: any[] = []
     for (const [k, label] of hints) line.push(bolded(k, C.primary), dim(" " + label + "   "))
-    line.push(dim("1–4 pages   q quit   "), plain("RedOps · ", C.muted), plain(badge.text, badge.color))
+    line.push(dim("1–5 pages   q quit   "), plain("RedOps · ", C.muted), plain(badge.text, badge.color))
     this.footer.content = styled([line])
   }
 }

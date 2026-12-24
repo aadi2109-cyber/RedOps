@@ -19,7 +19,7 @@ OpenTUI front end (redops/tui/opentui, Bun)  <-- JSON lines on stdin/stdout --> 
 `redops tui` says which of these is missing instead of starting a broken screen. It runs from
 your current directory, so relative scope files and data paths behave as they do for `redops start`.
 
-## Pages (keys 1-4)
+## Pages (keys 1-5)
 
 | Key | Page | What it shows |
 |---|---|---|
@@ -27,6 +27,7 @@ your current directory, so relative scope files and data paths behave as they do
 | 2 | **Stream** | scope file, phase queue, live colour-tagged event stream (`SCOPE:PASS/DENY`, `EXEC`, `TASK`, `GATE:*`, `AUDIT`, `STEER`...), `p` pauses, `ctrl+s` steers |
 | 3 | **Scope** | engagements table (`enter` opens one), new-engagement form (`n`), parsed scope file preview (`v`), `p` builds the plan |
 | 4 | **Audit** | ledger verification result, audit writer health, approval records |
+| 5 | **Findings** | issues to work on (reported first, passive candidates labelled `UNCONFIRMED`) or attack-surface facts (`tab` switches), the selected finding's location, provenance, how to look again and evidence, and what was not covered; `e` writes `report.md`, `findings.json` and `summary.json` (see `docs/handoff-report.md`), `r` refreshes |
 
 Starting a run always goes through the **plan modal**: the preflight plan (scope, hosts and ports,
 phases, active/passive, gates, LLM budget, audit policy, digest) is shown before anything is sent.
@@ -53,7 +54,7 @@ them yet and are not built.
 
 One JSON object per line. Requests `{"id", "method", "params"}`, responses `{"id", "result"}` or `{"id", "error"}`, and
 unprompted pushes `{"push": "ready" | "run_started" | "gate" | "run_finished", "data"}`. Methods: `hello`, `engagements`,
-`runbooks`, `scope_preview`, `plan`, `start`, `snapshot`, `stream`, `decide`, `cancel`, `steer`, `audit`, `shutdown`.
+`runbooks`, `scope_preview`, `plan`, `start`, `snapshot`, `stream`, `decide`, `cancel`, `steer`, `audit`, `findings`, `export`, `shutdown`.
 stdout is reserved for the protocol; anything else that prints goes to stderr, which the front end shows if the bridge dies.
 
 A run lives in the bridge process: closing the TUI cancels it (`operator (tui closed)`). Past engagements can be browsed,
@@ -65,4 +66,4 @@ but gates, cancel and steering only work for a run started in the same session.
   (pytest; the e2e one drives the real runtime through the bridge against the offline fixture site).
 * `cd redops/tui/opentui && bun test` (view model, headless render of every page with OpenTUI's test renderer, plan modal
   and key handling against a fake bridge). `REDOPS_PYTHON=$(which python3) bun test` also runs the TypeScript client
-  against the real Python bridge. `bunx tsc --noEmit` type-checks.
+  against the real Python bridge (`redops` must be importable: install the package, or set `PYTHONPATH` to the repo root). `bunx tsc --noEmit` type-checks.

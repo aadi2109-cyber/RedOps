@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
-import { banners, wrapText, clip, ledgerBadge, phaseLabel, tableLines } from "../src/view"
+import { banners, wrapText, clip, confidenceLabel, findingDetail, ledgerBadge, phaseLabel, tableLines } from "../src/view"
 import { C } from "../src/theme"
-import { auditOk, phase, snapshot } from "./fake"
+import { auditOk, findingRow, phase, snapshot } from "./fake"
 
 test("a phase with problems is never plain DONE", () => {
   expect(phaseLabel(phase("scanning", "DONE") as any).text).toBe("DONE")
@@ -54,4 +54,30 @@ test("a long failure reason is wrapped over several banner lines, none cut off",
   expect(lines.every((l) => l.length <= 110)).toBe(true)
   expect(lines.join(" ")).toContain("second reason")
   expect(wrapText("short")).toEqual(["short"])
+})
+
+const text = (lines: any[][]) => lines.map((l) => l.map((c: any) => c.text).join("")).join("\n")
+
+test("an unconfirmed passive candidate never looks like a confirmed finding", () => {
+  expect(confidenceLabel(findingRow() as any).text).toBe("reported")
+  const cand = confidenceLabel(findingRow({ confirmed: false }) as any)
+  expect(cand.text).toBe("UNCONFIRMED")
+  expect(cand.color).toBe(C.tertiary)
+  expect(confidenceLabel(findingRow({ group: "surface" }) as any).text).toBe("fact")
+})
+
+test("finding detail shows where, who found it, how to look again and the evidence", () => {
+  const out = text(findingDetail(findingRow() as any, 100))
+  expect(out).toContain("Reflected XSS in q")
+  expect(out).toContain("10.0.0.5:8080/search")
+  expect(out).toContain("owasp_checker builtin-1.0 (web_vuln_scan)")
+  expect(out).toContain("re-run web_vuln_scan on 10.0.0.5")
+  expect(out).toContain('"param": "q"')
+  expect(out).not.toContain("verify it before reporting")
+})
+
+test("finding detail warns on an unconfirmed candidate and says when evidence was cut", () => {
+  const out = text(findingDetail(findingRow({ confirmed: false, evidence_truncated: true }) as any, 100))
+  expect(out).toContain("verify it before reporting it")
+  expect(out).toContain("full evidence is in findings.json")
 })

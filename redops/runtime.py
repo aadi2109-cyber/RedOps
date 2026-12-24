@@ -96,6 +96,11 @@ def run_engagement(
         gates=plan.gates, plan=plan.to_dict(),
     )
 
+    llm_on = bool(getattr(settings, "llm_enabled", True))
+    operator_log.emit("llm_mode", engagement_id=engagement_id, llm_enabled=llm_on,
+                      detail="model calls allowed" if llm_on else
+                      "LLM off: no model is called; goal text ignored, runbook templates and default planner order used")
+
     goal_obj = Goal(
         description=goal or f"Pentest {target}",
         success_conditions=[goal] if goal else [],
@@ -136,7 +141,7 @@ def run_engagement(
         orchestrator=orchestrator,
     )
     cyber_agent = CyberAgent(
-        llm_router=orchestrator.llm_router,
+        llm_router=orchestrator.agent_router,
         planner=orchestrator.planner,
         execution_engine=orchestrator.execution_engine,
         memory_manager=orchestrator.memory_manager,
@@ -157,7 +162,9 @@ def run_engagement(
     result = asyncio.run(agent_loop.run(engagement))
     summary = {"engagement_id": engagement_id, "status": result.status, "total_findings": result.total_findings,
                "duration_seconds": result.duration_seconds, "report": None,
-               "failed_objectives": list(getattr(result, "failed_objectives", []) or [])}
+               "failed_objectives": list(getattr(result, "failed_objectives", []) or []),
+               "unrun_capabilities": list(getattr(result, "unrun_capabilities", []) or []),
+               "llm_enabled": bool(getattr(settings, "llm_enabled", True))}
 
     # Surface runs that did not fully cover their target so a CLI user is never
     # told a scan "completed" when some of it failed, timed out or was cancelled.
@@ -179,17 +186,16 @@ def run_engagement(
 
     if write_report:
         try:
-            from redops.reporting.report import JsonReporter, ReportBuilder
-            all_findings = orchestrator.memory_manager.get_findings(engagement_id=engagement_id)
-            tool_inv = {tid: p.installed for tid, p in orchestrator._tool_inventory.items()}
-            report_obj = ReportBuilder().build(
-                engagement, all_findings, tool_inv,
+            from redops.reporting.package import export_engagement
+            files = export_engagement(
+                engagement_id, settings, summary=summary, engagement=engagement,
+                findings=orchestrator.memory_manager.get_findings(engagement_id=engagement_id),
+                tool_inventory={tid: p.installed for tid, p in orchestrator._tool_inventory.items()},
                 coverage=orchestrator.execution_engine.coverage(engagement_id),
-                audit=summary["audit"],
-            )
-            report_path = Path(scope_path).parent / f"report_{engagement_id}.json"
-            JsonReporter().write(report_obj, report_path)
-            summary["report"] = str(report_path)
+                audit=summary["audit"], state=state)
+            summary["report"] = files["findings"]      # machine-readable, the key callers already read
+            summary["report_md"] = files["report"]     # the human-readable handoff report
+            summary["report_dir"] = files["dir"]
         except Exception as exc:  # report failure must not hide the run result
             summary["report_error"] = str(exc)
 

@@ -79,6 +79,7 @@ class PreflightPlan:
     audit: dict
     warnings: list[str]
     digest: str = ""
+    llm_enabled: bool = True
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -112,7 +113,11 @@ class PreflightPlan:
                              + (f"  BLOCKED: {c.blocked}" if c.blocked else ""))
         lines.append(f"  approval gates   : {', '.join(self.gates) or 'none'}")
         b = self.budget
-        lines.append(f"  LLM budget       : warn ${b['warn_at_usd']:.2f}, hard stop ${b['halt_at_usd']:.2f}")
+        if self.llm_enabled:
+            lines.append(f"  LLM budget       : warn ${b['warn_at_usd']:.2f}, hard stop ${b['halt_at_usd']:.2f}")
+        else:
+            lines.append("  LLM              : OFF - no model is called; goal text is ignored, runbook templates "
+                         "and the default planner order are used")
         a = self.audit
         lines.append(f"  audit ledger     : {a['ledger_path']} (privileged phases fail closed: "
                      f"{', '.join(a['fail_closed_phases'])})")
@@ -249,6 +254,7 @@ def build_preflight(*, target: str, scope_definition, runbook, settings=None,
         budget=budget,
         audit={"ledger_path": ledger_path, "fail_closed_phases": sorted(GATED_PHASES | set(runbook.gates or []))},
         warnings=warnings,
+        llm_enabled=bool(getattr(settings, "llm_enabled", True)),
     )
     result.digest = _digest(result)
     return result

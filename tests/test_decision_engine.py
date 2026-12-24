@@ -70,7 +70,7 @@ class TestDecisionEngineVerifyCondition(unittest.TestCase):
 
         self.assertEqual(prob, 0.95)
 
-    def test_verify_condition_returns_zero_on_failure(self):
+    def test_verify_condition_returns_unknown_on_failure(self):
         cloud = MagicMock()
         cloud.complete.side_effect = RuntimeError("boom")
         decision = MagicMock()
@@ -78,7 +78,8 @@ class TestDecisionEngineVerifyCondition(unittest.TestCase):
         engine = DecisionEngine(cloud, decision)
         prob = engine.verify_condition("finding data", "condition")
 
-        self.assertEqual(prob, 0.0)
+        # Unknown, not a confident "no": the caller falls back to its deterministic check.
+        self.assertIsNone(prob)
 
 
 class TestOllayaProvider(unittest.TestCase):

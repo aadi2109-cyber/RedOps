@@ -56,6 +56,8 @@ class Settings(BaseSettings):
     database_path: str = "redops.sqlite3"
     config_yaml_path: str = "config.yaml"
     operator_log_path: str = "operator.log.jsonl"
+    # One folder per engagement under this directory: report.md, findings.json, summary.json.
+    reports_dir: str = "engagements"
     ollama_base_url: str = "http://localhost:11434"
     ollama_cloud_base_url: str = "https://ollama.com"
     local_code_model: str = "deepseek-coder:6.7b"
@@ -68,6 +70,9 @@ class Settings(BaseSettings):
     openrouter_api_key: str | None = Field(default=None, repr=False)
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     llm_cloud_fallback_policy: str = "warn_and_fallback"
+    # False (REDOPS_LLM_ENABLED=false or `--no-llm`): no model is built or called. Goal text is
+    # ignored, objectives come from the runbook templates and the planner keeps its default order.
+    llm_enabled: bool = True
     phase_failure_policy: str = "halt"
     scope_enforce_ports: bool = True
     # Passive traffic analyzer: seconds with no captured request for the target before

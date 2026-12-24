@@ -36,10 +36,12 @@ Scope is a YAML file (see `localhost_scope.yaml`): `domains`, `cidr_ranges`, `al
 redops plan  --target app.example --scope scope.yaml     # preview, sends nothing
 redops start --target app.example --scope scope.yaml     # shows the plan, asks to confirm active probes
 redops db-status                                         # stores, schema versions, integrity
+redops start --target app.example --scope scope.yaml --no-llm   # no model is called (docs/no-llm-mode.md)
+redops report --engagement-id eng-1a2b3c4d               # report.md + findings.json (docs/handoff-report.md)
 redops tui                                               # operator TUI (needs Bun; see docs/tui.md)
 ```
 
-`start` refuses to run active probes without confirmation (`--yes` or an interactive prompt). A run with partial, failed, cancelled or degraded parts is reported as `INCOMPLETE`, never as complete. More: `docs/operator-view.md`, `docs/persistence.md`, `docs/llm-budget.md`, `docs/audit-ledger.md`.
+`start` refuses to run active probes without confirmation (`--yes` or an interactive prompt). A run with partial, failed, cancelled or degraded parts is reported as `INCOMPLETE`, never as complete. Each run writes `engagements/<id>/report.md` (for a person picking the work up, with a **Not covered** list), `findings.json` and `summary.json`. More: `docs/handoff-report.md`, `docs/no-llm-mode.md`, `docs/operator-view.md`, `docs/persistence.md`, `docs/llm-budget.md`, `docs/audit-ledger.md`.
 
 ## Test and check
 

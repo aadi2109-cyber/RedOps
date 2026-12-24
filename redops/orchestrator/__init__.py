@@ -107,22 +107,26 @@ class RedOpsOrchestrator:
         # instance — it's the cheap, fast "System 1" calibrated check, not the
         # cloud model used for heavier reasoning. Both providers come from
         # LLMRouter, the one seam that knows how to build a provider from settings.
+        # With the LLM switched off nothing below gets a router or a provider: every consumer
+        # already falls back to its deterministic path when its router is None.
+        self.llm_enabled = bool(getattr(settings, "llm_enabled", True))
+        self.agent_router = self.llm_router if self.llm_enabled else None
         self.decision_engine = DecisionEngine(
             cloud_provider=self.llm_router.get_provider("CLOUD"),
             decision_provider=self.llm_router.get_provider("DECISION"),
             cloud_model=getattr(settings, "cloud_model", "gpt-oss:20b-cloud"),
             decision_model=getattr(settings, "local_reasoning_model", "llama3.1:latest"),
-        )
+        ) if self.llm_enabled else None
 
         self.planner = Planner(
-            self.plugin_registry, self.memory_manager, self.llm_router,
+            self.plugin_registry, self.memory_manager, self.agent_router,
             self._runbook, self.event_bus,
             decision_engine=self.decision_engine,
         )
         self.lifecycle = FindingLifecycle(self.event_bus, self.memory_manager)
 
         # Kernel workflow engine — LLM-driven goal decomposition
-        self.workflow_engine = WorkflowEngine(self.llm_router, settings)
+        self.workflow_engine = WorkflowEngine(self.agent_router, settings)
 
         # Goal + engagement
         self.goal = goal
@@ -287,11 +291,12 @@ class RedOpsOrchestrator:
         """
         try:
             # Laya-based verification (System 1 calibrated)
-            prob = self.decision_engine.verify_condition(str(finding_data), condition)
-            if prob >= 0.7: # Confidence threshold
-                return True
-            if prob < 0.3:
-                return False
+            prob = self.decision_engine.verify_condition(str(finding_data), condition) if self.decision_engine else None
+            if prob is not None:
+                if prob >= 0.7: # Confidence threshold
+                    return True
+                if prob < 0.3:
+                    return False
         except Exception:
             pass
 

@@ -92,6 +92,17 @@ An operator-approval checkpoint. Can apply to a whole Objective or to a single i
 A decision other than approve/decline that a running task needs from the operator, raised by an adapter (`OperatorInputRequired`, e.g. `CaptureSilent`) and held by `OperatorInputBroker` until answered. Only the asking task waits.
 _Avoid_: calling it a Gate; a gate decides whether a phase may run, a question decides what a task does next.
 
+### Modes and output
+
+**No-LLM mode**:
+An Engagement run with `--no-llm` / `REDOPS_LLM_ENABLED=false`: no model is built or called, goal text is ignored, Objectives come from the Runbook templates and the Planner keeps its default order. Part of the plan digest, so it is confirmed with the plan. See `docs/no-llm-mode.md`.
+
+**Handoff package**:
+The three files written per Engagement under `<reports_dir>/<engagement-id>/`: `report.md` for a person picking the work up, `findings.json` for other tools and `summary.json` (the run result, used to rebuild the others). Built by one function, so the run, the CLI and the TUI agree. See `docs/handoff-report.md`.
+
+**Not covered**:
+The section of the report (and the TUI line) listing what a reader must not assume was tested: capabilities that never ran and why, failed Objectives, incomplete runs, declined Gates, missing tools.
+
 ### Investigation
 
 **FindingQueue**:
@@ -128,7 +139,7 @@ Recorded here rather than silently resolved, since fixing them wasn't in scope f
 - **Two unreconciled Objective representations**: `WorkflowObjective` (kernel-persisted, lowercase status) and the orchestrator's in-memory objective, read via `orchestrator.get_active_objective()` and checked against uppercase statuses (`"COMPLETE"`/`"ACTIVE"`/`"FAILED"`) in `agent_loop.py`. The WorkflowStore does not appear to be called from AgentLoop/CyberAgent — plausibly unwired or half-integrated.
 - **`ExecutionGraph`** (GraphNode with `PENDING`/`RUNNING`/`COMPLETE`/`FAILED`/`SKIPPED` status, writing to `mm_graph_state`) appears to be dead code: not referenced by AgentLoop, Planner, or Execution Engine as of 2026-11. Candidate for removal rather than a live domain concept. Note it is a *third*, independent status vocabulary (distinct from both WorkflowObjective's and the orchestrator's objective statuses).
 - **`Planner._llm_rank`** has a fallback branch (when `self._decision` is falsy) that reassigns `ctx` but never calls `_render_ranking_prompt`/`_parse_ranking` or returns a value — `plan()` destructures its result as `ranked, llm_options`, which will raise on the implicit `None`. This is a functional bug, not a terminology issue, but is noted here since it was surfaced during this pass.
-- **`AgentLoop`'s graph-walk comment is stale, not the branch itself**: the inline comment at the "CyberAgent became unavailable mid-run" break claims to "fall back to graph-walk for remaining" objectives, but the code there just `break`s out of the per-objective loop — it never calls `_plan`/`_execute`. The graph-walk path (`_plan`/`_execute`/`_update_memory`/`_objective_criteria_met`) is genuinely live, but only as the path `run()` takes *before* any CyberAgent iteration, when `CyberAgent.is_available()` is false at the start of an engagement (no LLM route reachable) — not as a mid-engagement fallback. Worth fixing the comment; not fixed in this pass.
+- **`AgentLoop`'s graph-walk comment is stale, not the branch itself**: the inline comment at the "CyberAgent became unavailable mid-run" break claims to "fall back to graph-walk for remaining" objectives, but the code there just `break`s out of the per-objective loop — it never calls `_plan`/`_execute`. The graph-walk path (`_plan`/`_execute`/`_update_memory`/`_settle_objective`) is genuinely live, but only as the path `run()` takes *before* any CyberAgent iteration, when `CyberAgent.is_available()` is false at the start of an engagement (no LLM route reachable) — not as a mid-engagement fallback. Worth fixing the comment; not fixed in this pass.
 - **No free local-equivalent Ollama model exists anymore**: `REDOPS_LOCAL_REASONING_MODEL`/`REDOPS_LOCAL_CODE_MODEL` assume a genuinely local, offline Ollama model is pulled. As of late 2026, Ollama moved all accounts to pay-as-you-go, so a fresh `ollama pull` of a convenience model (e.g. `gemma4:31b-cloud`) actually proxies to Ollama's paid cloud API — it fails with HTTP 402 even when `REDOPS_OLLAMA_BASE_URL` points at a genuinely local daemon. This isn't a RedOps bug; anyone running this without an Anthropic API key needs to explicitly pull a non-`-cloud`-suffixed model to get real local fallback.
 - **A gate-blocked capability can be re-offered to the Planner in a tight retry loop**: observed live against a DVWA target (`web-surface` runbook) — with `cve_correlation` gated and declined every time (no interactive gate handler), the Planner kept re-selecting the exact same blocked capability roughly 48 times over ~35s before the engagement finally completed, rather than giving up on it after the first decline. (Addressed by `LoopGuard` duplicate detection, see `docs/task-contract.md`.) Looked like `PlannerConfig.max_loop_iterations` (default 50) is what eventually stopped it, not any decline-aware logic.
 

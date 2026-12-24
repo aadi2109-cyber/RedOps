@@ -192,6 +192,17 @@ def _stdin_is_tty() -> bool:
     return sys.stdin.isatty()
 
 
+def _apply_no_llm(no_llm: bool) -> None:
+    """`--no-llm` is REDOPS_LLM_ENABLED=false for this process, so the preview, the run and every reader agree."""
+    if no_llm:
+        import os
+        from redops.config import get_settings as _gs
+        os.environ["REDOPS_LLM_ENABLED"] = "false"
+        _gs.cache_clear()
+        log_line("INFO", "LLM OFF (--no-llm): no model is called; any --goal text is ignored and the "
+                         "runbook templates and default planner order are used")
+
+
 def _build_plan(target: str, scope: Path, runbook: str):
     from redops.preflight import build_preflight
     from redops.runbooks.library import get_runbook
@@ -212,8 +223,10 @@ def plan(
     scope: Path = typer.Option(..., "--scope", exists=True, file_okay=True, dir_okay=False),
     runbook: str = typer.Option("full-pentest", "--runbook", help="Runbook ID"),
     as_json: bool = typer.Option(False, "--json", help="Print the plan as JSON"),
+    no_llm: bool = typer.Option(False, "--no-llm", help="Plan for a run that calls no model"),
 ) -> None:
     """Show what an engagement would do, without sending anything. Exit 1 if the target is out of scope."""
+    _apply_no_llm(no_llm)
     p = _build_plan(target, scope, runbook)
     typer.echo(json.dumps(p.to_dict(), indent=2) if as_json else p.render())
     if not p.target_in_scope:
@@ -228,8 +241,11 @@ def start(
     goal: str = typer.Option("", "--goal", help="Goal description for the engagement"),
     engagement_id: str | None = typer.Option(None, "--engagement-id"),
     yes: bool = typer.Option(False, "--yes", help="Confirm active probes without prompting (for automation)"),
+    no_llm: bool = typer.Option(False, "--no-llm", help="Call no model: runbook templates and the default planner order"),
 ) -> None:
     import sys
+
+    _apply_no_llm(no_llm)
 
     from redops.operator_view import EngagementState, verdict
     from redops.preflight import Confirmation, ConfirmationRequired
@@ -478,49 +494,23 @@ def findings(
 @app.command()
 def report(
     engagement_id: str = typer.Option(..., "--engagement-id"),
-    output: Path = typer.Option(..., "--output", help="Output path (.json or .md)"),
+    output: Path | None = typer.Option(
+        None, "--output",
+        help="Folder for the package (default: <reports_dir>/<engagement-id>), or a single .md / .json file"),
 ) -> None:
-    """Generate a report for a completed engagement."""
+    """Write the handoff package for an engagement: report.md, findings.json and summary.json."""
+    import shutil
     try:
         init_schema()
-        from redops.core.memory_manager import MemoryManager
-        from redops.reporting.report import ReportBuilder, JsonReporter, MarkdownReporter
         from redops.config import get_settings as _gs
+        from redops.reporting.package import export_engagement
 
-        settings = _gs()
-        from redops.persistence import KERNEL, store_path
-        memory = MemoryManager(store_path(settings, KERNEL))
-        findings = memory.get_findings(engagement_id=engagement_id)
-
-        # Build a minimal engagement stub from DB
-        try:
-            eng_rec = EngagementRecord.get(EngagementRecord.engagement_id == engagement_id)
-            eng_data = json.loads(eng_rec.scope_json or "{}")
-
-            class _EngStub:
-                pass
-            stub = _EngStub()
-            stub.engagement_id = engagement_id
-            stub.target = eng_rec.name
-            stub.target_type = eng_data.get("target_type", "domain")
-            stub.runbook_id = eng_data.get("runbook_id", "")
-            stub.goal_description = eng_data.get("goal_description", "")
-            stub.started_at = eng_rec.created_at
-            stub.completed_at = eng_rec.updated_at
-        except Exception:
-            stub = type("Eng", (), {
-                "engagement_id": engagement_id, "target": "", "target_type": "domain",
-                "runbook_id": "", "goal_description": "", "started_at": None, "completed_at": None,
-            })()
-
-        report_obj = ReportBuilder().build(stub, findings)
-
-        if str(output).endswith(".md"):
-            MarkdownReporter().write(report_obj, output)
-        else:
-            JsonReporter().write(report_obj, output)
-
-        log_line("DONE", f"Report written: {output} | findings={len(findings)}")
+        as_file = output is not None and output.suffix in (".md", ".json")
+        files = export_engagement(engagement_id, _gs(), out_dir=None if (output is None or as_file) else output)
+        if as_file:
+            shutil.copyfile(files["report"] if output.suffix == ".md" else files["findings"], output)
+        log_line("DONE", f"Report package: {output if as_file else files['dir']} | "
+                         f"findings to work on={files['issues']} | attack-surface facts={files['surface']}")
     except Exception as exc:
         log_line("ERROR", str(exc))
         raise typer.Exit(code=1) from exc
