@@ -8,6 +8,7 @@ re-run and nothing is sent to a target.
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,7 +22,13 @@ SUMMARY_FILE = "summary.json"
 _OK_STATUSES = ("success", "zero_results")
 
 
+_SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
 def package_dir(settings, engagement_id: str) -> Path:
+    """<reports_dir>/<engagement-id>. The id becomes a folder name, so anything that could leave it is refused."""
+    if not _SAFE_ID.fullmatch(engagement_id or "") or ".." in engagement_id:
+        raise ValueError(f"not a valid engagement id: {engagement_id!r}")
     return Path(getattr(settings, "reports_dir", "engagements")) / engagement_id
 
 
@@ -124,22 +131,20 @@ def _run_block(summary: dict, llm_enabled: bool | None) -> dict[str, Any]:
             "unrun_capabilities": list(summary.get("unrun_capabilities") or [])}
 
 
-def export_engagement(engagement_id: str, settings, *, summary: dict | None = None, engagement=None,
-                      findings: list | None = None, tool_inventory: dict | None = None,
-                      coverage: list | None = None, audit: dict | None = None,
-                      out_dir: Path | None = None, state=None) -> dict[str, Any]:
-    """Write findings.json, report.md and summary.json for ``engagement_id`` and return their paths.
+def build_report(engagement_id: str, settings, *, summary: dict | None = None, engagement=None,
+                 findings: list | None = None, tool_inventory: dict | None = None,
+                 coverage: list | None = None, audit: dict | None = None,
+                 out_dir: Path | None = None, state=None):
+    """The ``EngagementReport`` for ``engagement_id``, plus the run summary to store with it.
 
-    Pass what the finished run still has in memory (``summary``, ``coverage``, ``audit`` ...) or
-    nothing at all to rebuild the package later from the database, the ledger and summary.json.
+    Pass what a finished run still has in memory (``summary``, ``coverage``, ``audit`` ...) or
+    nothing at all to rebuild it from the database, the ledger and summary.json.
     """
     out = Path(out_dir) if out_dir else package_dir(settings, engagement_id)
-    out.mkdir(parents=True, exist_ok=True)
     ledger_path = Path(getattr(settings, "operator_log_path", "operator.log.jsonl"))
     facts = run_facts(engagement_id, ledger_path)
 
-    stored = load_summary(out)
-    base = dict(summary) if summary else dict(stored)
+    base = dict(summary) if summary else load_summary(out)
     if summary:  # a fresh run: add the context a later rebuild needs, and the verdict as the operator saw it
         from redops.operator_view import verdict
         outcome, reasons = verdict(summary, state)
@@ -152,8 +157,7 @@ def export_engagement(engagement_id: str, settings, *, summary: dict | None = No
         if summary.get("duration_seconds") is not None and "started_at" not in base:
             try:
                 base["started_at"] = (datetime.fromisoformat(base["completed_at"])
-                                      - timedelta(seconds=float(summary["duration_seconds"]))
-                                      ).isoformat()
+                                      - timedelta(seconds=float(summary["duration_seconds"]))).isoformat()
             except (TypeError, ValueError):
                 pass
 
@@ -176,7 +180,17 @@ def export_engagement(engagement_id: str, settings, *, summary: dict | None = No
         tool_inventory=tool_inventory, coverage=coverage if coverage is not None else facts["coverage"],
         audit=audit, run=_run_block(base, facts["llm_enabled"]),
         scope=_scope_from_preflight(facts["preflight"]), gates=facts["gates"], operations=facts["operations"])
+    return report, base
 
+
+def export_engagement(engagement_id: str, settings, *, out_dir: Path | None = None, **kwargs) -> dict[str, Any]:
+    """Write findings.json, report.md and summary.json for ``engagement_id`` and return their paths.
+
+    Keyword arguments are those of ``build_report``.
+    """
+    out = Path(out_dir) if out_dir else package_dir(settings, engagement_id)
+    report, base = build_report(engagement_id, settings, out_dir=out, **kwargs)
+    out.mkdir(parents=True, exist_ok=True)
     JsonReporter().write(report, out / FINDINGS_FILE)
     MarkdownReporter().write(report, out / REPORT_FILE)
     if base:

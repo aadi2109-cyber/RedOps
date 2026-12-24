@@ -249,6 +249,9 @@ def _finding_dict(f: ReportFinding) -> dict[str, Any]:
     }
 
 
+finding_dict = _finding_dict
+
+
 class JsonReporter:
     def write(self, report: EngagementReport, path: Path) -> None:
         issues = report.issues

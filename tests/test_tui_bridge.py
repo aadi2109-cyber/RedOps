@@ -27,7 +27,7 @@ from redops.tui import bridge as B
 
 
 def _settings(d: str) -> Settings:
-    s = Settings(database_path=f"{d}/e.sqlite3", operator_log_path=f"{d}/op.jsonl")
+    s = Settings(database_path=f"{d}/e.sqlite3", operator_log_path=f"{d}/op.jsonl", reports_dir=f"{d}/engagements")
     s.memory.sqlite_path = f"{d}/k.db"
     return s
 
@@ -511,6 +511,55 @@ class TestAudit(BridgeCase):
     def test_missing_ledger_is_reported_as_missing_not_verified(self):
         out = self.bridge().m_audit()
         self.assertTrue(out["verification"]["missing"])
+
+
+class TestFindingsAndExport(BridgeCase):
+    """The Findings page reads the same grouping the handoff report uses, and `export` writes it."""
+
+    def seed(self, engagement_id="eng-1"):
+        from redops.core.memory_manager import MemoryManager
+        from redops.models.finding import Finding
+        from redops.persistence import KERNEL, store_path
+        mm = MemoryManager(db_path=store_path(_settings(self.d), KERNEL))
+        mm.write_finding(Finding(engagement_id=engagement_id, phase="scanning", title="10.0.0.5:22/tcp (ssh)",
+                                 type="open_port", target="10.0.0.5", port=22,
+                                 evidence={"service": "ssh", "version": "OpenSSH 9", "protocol": "tcp"}))
+        mm.write_finding(Finding(engagement_id=engagement_id, phase="vuln_analysis", title="Reflected XSS",
+                                 severity="high", type="vulnerability", target="10.0.0.5", port=8080, path="/q",
+                                 description="q is reflected", evidence={"param": "q", "payload": "x" * 5000}))
+        mm.write_finding(Finding(engagement_id="eng-other", phase="scanning", title="not ours", type="open_port"))
+        mm.close()
+
+    def test_findings_are_grouped_and_carry_evidence(self):
+        self.seed()
+        out = self.bridge().m_findings("eng-1")
+        self.assertEqual([f["title"] for f in out["issues"]], ["Reflected XSS"])
+        self.assertEqual([f["port"] for f in out["surface"]], [22])
+        xss = out["issues"][0]
+        self.assertEqual(xss["location"], "10.0.0.5:8080/q")
+        self.assertIn('"param": "q"', xss["evidence_text"])
+        self.assertTrue(xss["evidence_truncated"])           # the 5000-char payload is cut for the wire
+        self.assertLessEqual(len(xss["evidence_text"]), 3000)
+        self.assertNotIn("evidence", xss)                    # the raw dict is not sent as well
+
+    def test_findings_need_an_engagement(self):
+        r = self.bridge().handle({"id": 1, "method": "findings", "params": {"engagement_id": ""}})
+        self.assertIn("no engagement selected", r["error"])
+
+    def test_export_writes_the_package_and_names_it(self):
+        self.seed()
+        out = self.bridge().m_export("eng-1")
+        self.assertEqual((out["issues"], out["surface"]), (1, 1))
+        folder = Path(self.d) / "engagements" / "eng-1"
+        self.assertEqual(Path(out["dir"]), folder)
+        self.assertIn("Reflected XSS", (folder / "report.md").read_text())
+        self.assertEqual(json.loads((folder / "findings.json").read_text())["schema"], "redops.findings/1")
+
+    def test_an_engagement_id_cannot_leave_the_reports_folder(self):
+        for bad in ("../x", "a/b", "..", "/etc"):
+            r = self.bridge().handle({"id": 1, "method": "export", "params": {"engagement_id": bad}})
+            self.assertIn("not a valid engagement id", r["error"], bad)
+        self.assertFalse((Path(self.d) / "x").exists())
 
 
 class TestProtocol(BridgeCase):

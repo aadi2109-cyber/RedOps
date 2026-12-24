@@ -105,7 +105,7 @@ export class CockpitPage extends Page {
       [bolded("Operator Cockpit"), dim(` › ${s.target} · ${s.engagement_id}`), s.goal ? dim(` · Goal: ${clip(s.goal, 60)}`) : plain("")],
     ])
     const bannerLines: Line[] = banners(s).map((b) => [bolded(b.text, b.color)])
-    if (s.report) bannerLines.push([dim("report: "), plain(s.report)])
+    if (s.report_md || s.report) bannerLines.push([dim("report: "), plain(s.report_md || s.report || ""), dim("   (5 Findings · e exports)")])
     else if (s.report_error) bannerLines.push([plain(`REPORT NOT WRITTEN: ${s.report_error}`, C.error)])
     this.banner.content = styled(bannerLines)
 

@@ -64,6 +64,36 @@ export function planInfo(over: Record<string, unknown> = {}) {
   }
 }
 
+export const findingRow = (over: Record<string, unknown> = {}) => ({
+  id: "f-0001-aaaa", short_id: "f-0001-a", title: "Reflected XSS in q", severity: "high", type: "vulnerability",
+  group: "issue", confirmed: true, target: "10.0.0.5", port: 8080, path: "/search", location: "10.0.0.5:8080/search",
+  state: "observed", cvss_score: 6.1, cve_id: "", description: "The q parameter is reflected without escaping.",
+  producing_tool: "owasp_checker", tool_version: "builtin-1.0", capability: "web_vuln_scan", operation_id: "op-1",
+  evidence_id: "ev-1", evidence_hash: "ab".repeat(32), evidence_text: '{\n  "param": "q",\n  "payload": "<x>"\n}',
+  evidence_truncated: false,
+  recheck: { tool: "owasp_checker", capability: "web_vuln_scan", target: "10.0.0.5", options: { ports: [8080] } },
+  ...over,
+})
+
+export function findingsInfo(over: Record<string, unknown> = {}) {
+  return {
+    engagement_id: "eng-1",
+    issues: [
+      findingRow(),
+      findingRow({ id: "f-0002", short_id: "f-0002", title: "Possible IDOR on /orders", severity: "medium",
+        type: "idor_candidate", confirmed: false, location: "10.0.0.5:8080/orders", evidence_text: '{"needs_confirmation": true}' }),
+    ],
+    surface: [
+      findingRow({ id: "f-0003", short_id: "f-0003", title: "10.0.0.5:22/tcp (ssh)", severity: "info", type: "open_port",
+        group: "surface", location: "10.0.0.5:22", producing_tool: "nmap", recheck: {}, evidence_text: "" }),
+    ],
+    run: { status: "partial", verdict: "INCOMPLETE", llm_enabled: false },
+    not_covered: ["vuln_scan did not run (no installed tool provides it)", "nuclei is not installed here"],
+    dir: "engagements/eng-1",
+    ...over,
+  }
+}
+
 export function baseBridge(): FakeBridge {
   const b = new FakeBridge()
   b.handlers.engagements = () => [
@@ -72,6 +102,8 @@ export function baseBridge(): FakeBridge {
   ]
   b.handlers.runbooks = () => [{ id: "full-pentest" }]
   b.handlers.audit = () => auditOk
+  b.handlers.findings = () => findingsInfo()
+  b.handlers.export = () => ({ dir: "engagements/eng-1", report: "engagements/eng-1/report.md", findings: "engagements/eng-1/findings.json", issues: 2, surface: 1, total: 3 })
   b.handlers.snapshot = () => snapshot()
   b.handlers.stream = () => ({ live: true, seq: 0, events: [] })
   b.handlers.scope_preview = () => ({

@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test"
 import { createTestRenderer } from "@opentui/core/testing"
 import { App } from "../src/app"
-import { auditOk, baseBridge, planInfo, snapshot, type FakeBridge } from "./fake"
+import { auditOk, baseBridge, findingsInfo, planInfo, snapshot, type FakeBridge } from "./fake"
 
 let cleanup: Array<() => Promise<void> | void> = []
 afterEach(async () => {
@@ -30,6 +30,7 @@ async function boot(bridge: FakeBridge, width = 150, height = 45) {
     if (name === "return") t.mockInput.pressEnter()
     else if (name === "escape") t.mockInput.pressEscape()
     else if (name === "tab") t.mockInput.pressTab()
+    else if (name === "down" || name === "up") t.mockInput.pressArrow(name)
     else t.mockInput.pressKey(name, mods)
     await settle()
   }
@@ -256,4 +257,68 @@ test("global keys do not fire while typing in an input", async () => {
   await type("q3")
   expect(app.current).toBe("scope")
   expect(app.pages.scope.inputs.target.value).toBe("q3")
+})
+
+test("Findings page (5): issues first, unconfirmed labelled, what was not covered is on screen", async () => {
+  const b = baseBridge()
+  const { app, frame, key } = await boot(b)
+  await key("return") // open eng-1
+  await key("5")
+  const f = await frame()
+  expect(app.current).toBe("findings")
+  expect(b.called("findings").at(-1)!.params.engagement_id).toBe("eng-1")
+  expect(f).toContain("to work on 2")
+  expect(f).toContain("attack surface 1")
+  expect(f).toContain("Reflected XSS in q")
+  expect(f).toContain("UNCONFIRMED")
+  expect(f).toContain("NOT COVERED (2)")
+  expect(f).toContain("vuln_scan did not run")
+  expect(f).toContain("LLM off")
+  // the selected finding's detail is shown with its evidence
+  expect(f).toContain("owasp_checker builtin-1.0")
+  expect(f).toContain('"param": "q"')
+})
+
+test("Findings page: down selects the next finding, tab switches to the attack surface", async () => {
+  const { frame, key } = await boot(baseBridge())
+  await key("return")
+  await key("5")
+  await key("down")
+  let f = await frame()
+  expect(f).toContain("passive candidate from captured traffic")
+  await key("tab")
+  f = await frame()
+  expect(f).toContain("10.0.0.5:22/tcp (ssh)")
+  expect(f).toContain("[attack surface 1]")
+})
+
+test("Findings page: e exports the report for the selected engagement and says where it went", async () => {
+  const b = baseBridge()
+  const { frame, key } = await boot(b)
+  await key("return")
+  await key("5")
+  await key("e")
+  expect(b.called("export")).toHaveLength(1)
+  expect(b.called("export")[0].params).toEqual({ engagement_id: "eng-1" })
+  expect(await frame()).toContain("engagements/eng-1/report.md")
+})
+
+test("Findings page: with no engagement selected it says so and calls nothing", async () => {
+  const b = baseBridge()
+  const { frame, key } = await boot(b)
+  await key("5")
+  expect(await frame()).toContain("no engagement selected")
+  expect(b.called("findings")).toHaveLength(0)
+  await key("e")
+  expect(b.called("export")).toHaveLength(0)
+})
+
+test("Findings page: a bridge error is shown, not swallowed", async () => {
+  const b = baseBridge()
+  b.handlers.export = () => { throw new Error("disk full") }
+  const { frame, key } = await boot(b)
+  await key("return")
+  await key("5")
+  await key("e")
+  expect(await frame()).toContain("Export failed: disk full")
 })

@@ -131,6 +131,7 @@ export interface Snapshot {
   scope_path: string
   runbook_gates?: string[]
   report?: string
+  report_md?: string
   report_error?: string
   phases: PhaseRow[]
   findings: Array<{ priority: number; severity: string; type: string; title: string; state: string; target: string }>
@@ -259,3 +260,88 @@ export function tableLines<T>(cols: Column<T>[], rows: T[], width: number, selec
 }
 
 export const bolded = (s: string, color: string = C.text): Chunk => bold(fg(color)(s))
+
+// ── findings page ───────────────────────────────────────────────────────────
+
+export interface FindingRow {
+  id: string
+  short_id: string
+  title: string
+  severity: string
+  type: string
+  group: "issue" | "surface"
+  confirmed: boolean
+  target: string
+  port: number | null
+  path: string
+  location: string
+  state: string
+  cvss_score: number
+  cve_id: string
+  description: string
+  producing_tool: string
+  tool_version: string
+  capability: string
+  operation_id: string
+  evidence_id: string
+  evidence_hash: string
+  evidence_text: string
+  evidence_truncated: boolean
+  recheck: { tool?: string; capability?: string; target?: string; options?: Record<string, unknown> }
+}
+
+export interface FindingsInfo {
+  engagement_id: string
+  issues: FindingRow[]
+  surface: FindingRow[]
+  run: { status?: string; verdict?: string; llm_enabled?: boolean }
+  not_covered: string[]
+  dir: string
+}
+
+export type FindingsView = "issues" | "surface"
+
+/** What a row is labelled with: an unconfirmed passive candidate never looks like a confirmed finding. */
+export function confidenceLabel(f: FindingRow): { text: string; color: string } {
+  if (f.group === "surface") return { text: "fact", color: C.muted }
+  return f.confirmed ? { text: "reported", color: C.success } : { text: "UNCONFIRMED", color: C.tertiary }
+}
+
+export const findingColumns: Column<FindingRow>[] = [
+  { label: "Sev", width: 5, cell: (r) => ({ text: severityShort(r.severity), color: severityColor(r.severity) }) },
+  { label: "Status", width: 11, cell: (r) => confidenceLabel(r) },
+  { label: "Type", width: 20, cell: (r) => ({ text: r.type, color: C.muted }) },
+  { label: "Where", width: 28, cell: (r) => ({ text: r.location }) },
+  { label: "Title", width: "flex", cell: (r) => ({ text: r.title }) },
+]
+
+/** The detail pane for one finding: what it is, where, who found it, how to look again, the evidence. */
+export function findingDetail(f: FindingRow, width: number): Line[] {
+  const out: Line[] = [
+    [bolded(f.title, severityColor(f.severity)), dim(`  [${f.short_id}]`)],
+    [dim("severity  "), plain(f.severity + (f.cvss_score ? ` (CVSS ${f.cvss_score})` : "")), dim("   state  "), plain(f.state),
+     dim("   "), bolded(confidenceLabel(f).text, confidenceLabel(f).color)],
+    [dim("where     "), plain(f.location)],
+    [dim("found by  "), plain(`${f.producing_tool}${f.tool_version ? " " + f.tool_version : ""}${f.capability ? ` (${f.capability})` : ""}`)],
+  ]
+  if (f.cve_id) out.push([dim("cve       "), plain(f.cve_id)])
+  if (f.recheck?.capability || f.recheck?.tool) {
+    const opts = JSON.stringify(f.recheck.options ?? {})
+    out.push([dim("again     "), plain(clip(`re-run ${f.recheck.capability || f.recheck.tool} on ${f.recheck.target || f.target} with ${opts}`, width - 11))])
+  }
+  if (f.operation_id) out.push([dim("operation "), plain(f.operation_id)])
+  if (f.evidence_id) out.push([dim("evidence  "), plain(`${f.evidence_id} sha256 ${f.evidence_hash.slice(0, 16)}…`)])
+  if (!f.confirmed && f.group === "issue") {
+    out.push([plain("passive candidate from captured traffic: verify it before reporting it", C.tertiary)])
+  }
+  if (f.description) {
+    out.push([plain("")])
+    for (const l of wrapText(f.description, Math.max(30, width))) out.push([plain(l)])
+  }
+  if (f.evidence_text) {
+    out.push([plain("")])
+    for (const l of f.evidence_text.split("\n")) out.push([dim(clip(l, width))])
+    if (f.evidence_truncated) out.push([dim("… truncated here; the full evidence is in findings.json (e exports it)")])
+  }
+  return out
+}
