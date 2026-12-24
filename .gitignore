@@ -31,3 +31,6 @@ captures/
 *.har
 # Stored client assets (client source code, masked; see docs/traffic-analyzer.md)
 /assets/
+
+# Per-engagement handoff packages written by redops
+/engagements/

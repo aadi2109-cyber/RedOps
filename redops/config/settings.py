@@ -56,6 +56,8 @@ class Settings(BaseSettings):
     database_path: str = "redops.sqlite3"
     config_yaml_path: str = "config.yaml"
     operator_log_path: str = "operator.log.jsonl"
+    # One folder per engagement under this directory: report.md, findings.json, summary.json.
+    reports_dir: str = "engagements"
     ollama_base_url: str = "http://localhost:11434"
     ollama_cloud_base_url: str = "https://ollama.com"
     local_code_model: str = "deepseek-coder:6.7b"
