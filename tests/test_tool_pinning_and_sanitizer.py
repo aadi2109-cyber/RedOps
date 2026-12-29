@@ -137,3 +137,44 @@ def test_task_executor_without_pin_leaves_tool_unset():
     asyncio.run(TaskExecutor(_Planner(), engine, _Memory()).execute(
         "port_scan", {}, object(), "domain", None, "eng-1"))
     assert engine.tasks[0].tool_id is None
+
+
+def _engine_with_registry(registry):
+    from redops.core.event_bus import EventBus
+    from redops.core.execution_engine import ExecutionEngine
+    from redops.core.scope_gate import ScopeDefinition, ScopeGate
+
+    EventBus.reset()
+    gate = ScopeGate(ScopeDefinition(domains=["app.test"]))
+    return ExecutionEngine(gate, registry, EventBus.get_instance(), retry_delay=0)
+
+
+def _task(**kw):
+    from redops.core.planner import Task
+    return Task(capability="subdomain_enum", target="app.test", phase="recon",
+                engagement_id="eng-1", options={}, **kw)
+
+
+def test_engine_passes_the_pin_to_the_registry():
+    seen = []
+
+    class Reg:
+        def resolve(self, capability, target_type, opsec, tool_id=None):
+            seen.append(tool_id)
+            return None
+
+    engine = _engine_with_registry(Reg())
+    pinned = asyncio.run(engine.execute_task(_task(tool_id="subfinder")))
+    asyncio.run(engine.execute_task(_task()))
+    assert seen == ["subfinder", None]
+    assert pinned.status == "capability_unavailable"
+    assert "tool=subfinder" in pinned.error
+
+
+def test_engine_keeps_the_old_resolve_signature_without_a_pin():
+    class OldReg:
+        def resolve(self, capability, target_type, opsec):
+            return None
+
+    result = asyncio.run(_engine_with_registry(OldReg()).execute_task(_task()))
+    assert result.status == "capability_unavailable"
