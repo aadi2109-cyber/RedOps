@@ -136,6 +136,13 @@ class EngagementReport:
         skipped = [c for c in self.coverage if str(c.get("status", "")).startswith(("operator_", "blocked", "audit_"))]
         for c in skipped:
             out.append(f"{c.get('capability')} via {c.get('tool')}: {c.get('status')}")
+        no_cpe = sorted({
+            f"{f.target}:{f.port}" for f in self.findings
+            if f.type == "open_port" and (f.evidence or {}).get("service") and not (f.evidence or {}).get("cpe")
+        })
+        if no_cpe:
+            out.append("CVE lookup skipped, no CPE for the service on: " + ", ".join(no_cpe[:20])
+                       + (f" and {len(no_cpe) - 20} more" if len(no_cpe) > 20 else ""))
         missing = sorted(t for t, installed in self.tool_inventory.items() if not installed)
         if missing:
             out.append("not installed on the machine that ran this: " + ", ".join(missing))

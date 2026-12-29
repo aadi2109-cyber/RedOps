@@ -79,3 +79,19 @@ class TestDepthAndBudget(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPlaybookOptionsMeetTheTaskContract(unittest.TestCase):
+    def test_every_step_builds_options_its_capability_accepts(self):
+        from redops.core.investigator import playbook_steps
+        from redops.core.task_contract import validate_llm_options
+        finding = {"value": "http://localhost:9000/.ssh", "evidence": {"params": ["id"]}}
+        for playbook in ("exposed_path", "sqli_param", "missing_auth"):
+            for step in playbook_steps(playbook, finding):
+                with self.subTest(step=step.name):
+                    validate_llm_options(step.capability, step.options)
+
+    def test_steps_carry_the_port_and_path_from_the_finding_url(self):
+        from redops.core.investigator import playbook_steps
+        step = playbook_steps("sqli_param", {"value": "http://h:8080/a/b"})[1]
+        self.assertEqual(step.options, {"port": 8080, "path": "/a/b"})

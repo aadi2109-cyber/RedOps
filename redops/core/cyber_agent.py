@@ -60,7 +60,7 @@ _TOOL_LIST = [
     {
         "category": "scanner",
         "tool": "port_scan",
-        "description": "nmap — discovers open TCP/UDP ports and service versions",
+        "description": "rustscan — discovers open TCP ports, then identifies service versions with nmap",
         "options": '{"ports": "1-1024 or specific like 80,443,8080", "timing": "T3"}',
     },
     {

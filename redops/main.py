@@ -445,16 +445,28 @@ def pivot(
 
 @app.command()
 def status(engagement_id: str = typer.Option(..., "--engagement-id")) -> None:
+    """How the run went and what each tool did, read from the findings store, the ledger and summary.json."""
     try:
-        init_schema()
-        engagement = EngagementRecord.get(EngagementRecord.engagement_id == engagement_id)
-        records = PhaseExecutionRecord.select().where(PhaseExecutionRecord.engagement == engagement)
-        phases: dict[str, tuple[str, int]] = {}
-        for record in records:
-            data = json.loads(record.data_json or "{}")
-            phases[record.phase.upper()] = (str(data.get("status", record.to_state.lower())), len(data.get("findings", [])))
-        for phase, (phase_status, count) in sorted(phases.items()):
-            log_line("INFO", f"{phase}: {phase_status} | findings: {count}")
+        from redops.config import get_settings as _gs
+        from redops.reporting.package import build_report
+
+        built, summary = build_report(engagement_id, _gs())
+        if not built.findings and not summary and not built.coverage:
+            raise ValueError(f"no run found for engagement {engagement_id}")
+        run = built.run or {}
+        if run:
+            log_line("INFO", f"run: {run.get('status', '')} | verdict: {run.get('verdict', '')}")
+            for reason in run.get("reasons") or []:
+                log_line("INFO", f"  {reason}")
+        counts: dict[str, int] = {}
+        for f in built.findings:
+            counts[f.phase.upper() or "UNKNOWN"] = counts.get(f.phase.upper() or "UNKNOWN", 0) + 1
+        for c in built.coverage:
+            r = c.get("result", {})
+            log_line("INFO", f"{c.get('capability')} via {c.get('tool')}: {r.get('outcome')}")
+        for phase, count in sorted(counts.items()):
+            log_line("INFO", f"{phase}: findings: {count}")
+        log_line("INFO", f"total findings: {len(built.findings)}")
     except Exception as exc:
         log_line("ERROR", str(exc))
         raise typer.Exit(code=1) from exc
@@ -467,25 +479,28 @@ def findings(
     min_confidence: str | None = typer.Option(None, "--min-confidence"),
     min_state: str | None = typer.Option(None, "--min-state", help="observed|verified|reportable"),
 ) -> None:
+    """Print the engagement's findings as JSON, from the same store the report reads."""
     try:
-        init_schema()
-        engagement = EngagementRecord.get(EngagementRecord.engagement_id == engagement_id)
-        query = FindingRecord.select().where(FindingRecord.engagement == engagement)
-        if phase:
-            query = query.where(FindingRecord.phase == phase)
+        from redops.config import get_settings as _gs
+        from redops.reporting.package import build_report
+
+        built, summary = build_report(engagement_id, _gs())
+        if not built.findings and not summary and not built.coverage:
+            raise ValueError(f"no run found for engagement {engagement_id}")
         confidence_order = {"LOW": 0, "MEDIUM": 1, "HIGH": 2}
         state_order = {"observed": 0, "verified": 1, "reportable": 2}
         min_conf_idx = confidence_order.get((min_confidence or "LOW").upper(), 0)
         min_state_idx = state_order.get((min_state or "observed").lower(), 0)
         output = []
-        for record in query:
-            evidence = json.loads(record.evidence_json or "{}")
-            confidence = str(evidence.get("confidence", "LOW")).upper()
-            state = str(evidence.get("state", "observed")).lower()
+        for record in built.findings:
+            if phase and record.phase != phase:
+                continue
+            confidence = str(record.evidence.get("confidence", "LOW")).upper()
+            state = str(record.state or "observed").lower()
             if (confidence_order.get(confidence, 0) >= min_conf_idx
                     and state_order.get(state, 0) >= min_state_idx):
-                output.append(evidence)
-        typer.echo(json.dumps(output, indent=2, sort_keys=True))
+                output.append(asdict(record))
+        typer.echo(json.dumps(output, indent=2, sort_keys=True, default=str))
     except Exception as exc:
         log_line("ERROR", str(exc))
         raise typer.Exit(code=1) from exc

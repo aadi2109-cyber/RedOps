@@ -319,9 +319,15 @@ class AgentLoop:
         findings = self._memory.get_findings(engagement_id=engagement_id)
 
         async def execute(step, finding):
-            result = await cyber._execute_capability(
-                step.capability, dict(step.options), engagement, target_type_str, objective, engagement_id,
-            )
+            from redops.core.task_contract import TaskContractError
+            try:
+                result = await cyber._execute_capability(
+                    step.capability, dict(step.options), engagement, target_type_str, objective, engagement_id,
+                )
+            except TaskContractError as exc:
+                # One bad step blocks that investigation; the run still finishes and reports.
+                _log.warning("investigation step %s rejected: %s", step.name, exc)
+                return StepResult(ok=False, evidence={"status": "contract_rejected", "error": str(exc)})
             new_findings = [f if isinstance(f, dict) else vars(f) for f in result.findings]
             return StepResult(
                 ok=result.status in ("success", "zero_results"),  # partial is not a clean pass

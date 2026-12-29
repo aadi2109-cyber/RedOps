@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from redops.adapters.base import ToolAdapter
 from redops.adapters.results import ErrorKind
-from redops.adapters.scanning.nmap import NmapAdapter
+from redops.adapters.scanning.nmap_xml import parse_nmap_xml
 from redops.core.plugin_registry import PluginRegistry, ToolMetadata
 from redops.models.finding import Finding
 
@@ -19,10 +19,10 @@ _PORT_SPEC = re.compile(r"^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$")
 
 
 class RustscanAdapter(ToolAdapter):
-    """Fast first-pass TCP port discovery. Registered ahead of nmap, so it is preferred
-    when installed and nmap is the fallback when it is not. When nmap is also present
-    it is run once, only on the ports rustscan found, to identify services and versions
-    (the usual rustscan -> nmap hand-off); without it findings carry no service/version."""
+    """Fast TCP port discovery, the only port_scan tool. When the nmap binary is present
+    it is run once, only on the ports rustscan found, to identify services, versions and
+    CPEs (the usual rustscan -> nmap hand-off); without it findings carry no
+    service/version/CPE, so CVE lookup has nothing to match."""
 
     name = "rustscan"
     phase = "scanning"
@@ -31,7 +31,7 @@ class RustscanAdapter(ToolAdapter):
     def __init__(self) -> None:
         self._tool_version = ""
         self._raw_stdout = ""
-        self._services: dict[tuple[str, int], str] = {}
+        self._services: dict[tuple[str, int], tuple[str, list[str]]] = {}
 
     def prepare(self) -> None:
         try:
@@ -68,11 +68,16 @@ class RustscanAdapter(ToolAdapter):
                 ["nmap", "-sV", "-T4", "-p" + ",".join(map(str, ports)), "--open", "-oX", str(out), target]
             )
             if out.exists():
-                for host in NmapAdapter().parse(out.read_text(encoding="utf-8")):
+                try:
+                    hosts = parse_nmap_xml(out.read_text(encoding="utf-8"))
+                except ValueError:
+                    return  # best effort: the open ports are still valid without service detail
+                for host in hosts:
                     for port in host["open_ports"]:
                         label = " ".join(x for x in (port["service"], port["version"]) if x)
-                        self._services[(host["ip"], port["port"])] = label
-                        self._services.setdefault(("", port["port"]), label)
+                        entry = (label, list(port["cpe"]))
+                        self._services[(host["ip"], port["port"])] = entry
+                        self._services.setdefault(("", port["port"]), entry)
         finally:
             out.unlink(missing_ok=True)
 
@@ -105,25 +110,29 @@ class RustscanAdapter(ToolAdapter):
         return results
 
     def normalize(self, parsed: list[dict]) -> list[dict]:
-        return [
-            {
-                "type": "open_port",
-                "value": host["host"],
-                "ip": host["host"],
-                "port": port,
-                "protocol": "tcp",
-                "service": self._service(host["host"], port)[0],
-                "version": self._service(host["host"], port)[1],
-                "confidence": "HIGH",
-            }
-            for host in parsed
-            for port in host["open_ports"]
-        ]
+        normalized = []
+        for host in parsed:
+            for port in host["open_ports"]:
+                name, version, cpe = self._service(host["host"], port)
+                entry = {
+                    "type": "open_port",
+                    "value": host["host"],
+                    "ip": host["host"],
+                    "port": port,
+                    "protocol": "tcp",
+                    "service": name,
+                    "version": version,
+                    "confidence": "HIGH",
+                }
+                if cpe:
+                    entry["cpe"] = cpe  # lets CVE correlation match the product, not words
+                normalized.append(entry)
+        return normalized
 
-    def _service(self, host: str, port: int) -> tuple[str, str]:
-        label = self._services.get((host, port)) or self._services.get(("", port), "")
+    def _service(self, host: str, port: int) -> tuple[str, str, list[str]]:
+        label, cpe = self._services.get((host, port)) or self._services.get(("", port)) or ("", [])
         name, _, version = label.partition(" ")
-        return name, version
+        return name, version, cpe
 
     def produce_findings(self, normalized: list[dict], engagement_id: str) -> list[Finding]:
         return [
@@ -164,6 +173,5 @@ PluginRegistry.get_instance().register(
         estimated_runtime_s=120,
         risk_level="MEDIUM",
         required_privileges="none",
-        priority=10,  # preferred over nmap when installed
-    ),
+            ),
 )

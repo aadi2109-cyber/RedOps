@@ -10,6 +10,7 @@ without network access and the orchestrator decides how steps are executed.
 from __future__ import annotations
 
 import inspect
+from urllib.parse import urlsplit
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
@@ -64,22 +65,36 @@ def _target(finding: dict) -> str:
     return str(finding.get("value") or finding.get("target") or finding.get("path") or "")
 
 
+def _port_path(url: str) -> tuple[int, str]:
+    """The (port, path) a URL names, so playbook steps can use the keys adapters read."""
+    try:
+        parts = urlsplit(url if "://" in url else f"//{url}")
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+    except ValueError:
+        return 80, "/"
+    return port, parts.path or "/"
+
+
 def playbook_steps(name: str, finding: dict) -> list[Step]:
     url = _target(finding)
     params = (finding.get("evidence") or {}).get("params") or []
+    port, path = _port_path(url)
+    # Options use the keys each adapter reads and the task contract allows, so every
+    # step builds a valid task. Targets come from the scoped finding, never the model.
     if name == "exposed_path":
         # Confirm the path still serves content; no write, no exploit.
-        return [Step("reverify_path", "web_path_discovery", READ, {"urls": [url]})]
+        return [Step("reverify_path", "web_path_discovery", READ, {"ports": [port]})]
     if name == "sqli_param":
         # Find which parameter is injectable: detection is an exploit-class action.
         return [
             Step("reverify_form", "web_param_discovery", READ, {"urls": [url]}),
-            Step("detect_sqli", "exploitation", EXPLOIT, {"url": url, "params": params, "technique": "detect"}),
+            Step("detect_sqli", "exploitation", EXPLOIT, {"port": port, "path": path}),
         ]
     if name == "missing_auth":
         return [
-            Step("reverify_auth", "web_vuln_scan", READ, {"urls": [url]}),
-            Step("probe_auth", "exploitation", EXPLOIT, {"url": url, "technique": "auth_probe"}),
+            Step("reverify_auth", "web_vuln_scan", READ,
+                 {"ports": [port], "targets": [{"url": url, "params": list(params), "method": "GET"}]}),
+            Step("probe_auth", "exploitation", EXPLOIT, {"port": port, "path": path}),
         ]
     return []
 

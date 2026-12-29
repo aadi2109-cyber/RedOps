@@ -39,6 +39,21 @@ class TestInvestigationWiring(unittest.TestCase):
         self.assertEqual(kwargs["finding_id"], "f1")
         self.assertEqual(kwargs["playbook"], "exposed_path")
 
+    def test_a_step_the_contract_rejects_blocks_that_finding_not_the_run(self):
+        from redops.core.task_contract import TaskContractError
+        findings = [{"finding_id": "f1", "type": "web_path", "severity": "medium",
+                     "title": "Sensitive Path Exposed", "value": "http://x/p", "state": "observed",
+                     "trust_score": 0.9}]
+        loop, ledger, bus = self._loop(findings)
+
+        async def boom(*a, **k):
+            raise TaskContractError("option 'urls' is not allowed")
+
+        loop._cyber_agent._execute_capability = boom
+        report = asyncio.run(loop._run_investigations(NS(), "eng-1", "url", None))
+        self.assertEqual(report.blocked, ["f1"])
+        self.assertEqual(ledger.emit.call_args.kwargs["new_status"], "blocked")
+
     def test_no_findings_no_ledger_entries(self):
         loop, ledger, bus = self._loop([])
         asyncio.run(loop._run_investigations(NS(), "eng-1", "url", None))

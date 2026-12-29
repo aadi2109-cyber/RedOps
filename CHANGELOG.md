@@ -6,6 +6,15 @@ Bump `version` in `pyproject.toml` in the same commit.
 
 ## Unreleased
 
+### Changed
+- The standalone `nmap` port-scan adapter is removed. `rustscan` is the only `port_scan` tool; it still runs the `nmap` binary (`-sV`) on just the ports it found, so `nmap` stays a runtime dependency. Without `rustscan`, `port_scan` is unavailable.
+
+### Fixed
+- RustScan's findings keep nmap's CPE, so CVE lookup runs; services skipped for want of a CPE are listed under **Not covered** (#33).
+- Investigation playbook steps send options their capability accepts, and a rejected step blocks only that finding instead of failing the run (#34).
+- Findings are promoted past `observed`: the lifecycle now runs after the finding is stored and a `RelationStore` is wired (#35).
+- `redops status` and `redops findings` read the findings store and the run summary instead of ORM rows nothing writes (#36).
+
 ### Added
 - No-LLM mode: `redops start --no-llm` / `redops plan --no-llm` (or `REDOPS_LLM_ENABLED=false`) builds and calls no model. Goal text is ignored, objectives come from the runbook templates and the planner keeps its default order. The preflight plan shows `LLM : OFF` (part of the confirmed digest) and the ledger records an `llm_mode` event. See `docs/no-llm-mode.md`.
 - Handoff package per engagement, `<REDOPS_REPORTS_DIR>/<engagement-id>/`: `report.md` (run mode and verdict, scope and rules of engagement, a **Not covered** list, findings to work on with evidence, provenance and what to re-run, a per-host attack-surface table), `findings.json` (versioned `redops.findings/1`, adds `group`, `confirmed`, `recheck`) and `summary.json`. Written at the end of a run, by `redops report` and from the TUI through one function. See `docs/handoff-report.md`.

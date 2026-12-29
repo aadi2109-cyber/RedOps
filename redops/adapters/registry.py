@@ -7,10 +7,8 @@ from __future__ import annotations
 from redops.adapters.recon.subfinder import SubfinderAdapter
 from redops.adapters.recon.amass import AmassAdapter
 from redops.adapters.recon.dnsx import DnsxAdapter
-# rustscan has a lower `priority` than nmap, so it is the preferred port_scan tool when
-# installed and nmap is the fallback (import order does not matter).
+# rustscan is the only port_scan tool; it hands the open ports to the nmap binary for -sV.
 from redops.adapters.scanning.rustscan import RustscanAdapter
-from redops.adapters.scanning.nmap import NmapAdapter
 from redops.adapters.scanning.nmap_discovery import NmapDiscoveryAdapter
 from redops.adapters.scanning.ffuf import FfufAdapter
 from redops.adapters.scanning.nuclei import NucleiAdapter
@@ -29,7 +27,6 @@ ADAPTER_REGISTRY: dict[str, dict[str, type]] = {
     },
     "scanning": {
         "rustscan": RustscanAdapter,
-        "nmap": NmapAdapter,
         "nmap_discovery": NmapDiscoveryAdapter,
         "ffuf": FfufAdapter,
         "nuclei": NucleiAdapter,

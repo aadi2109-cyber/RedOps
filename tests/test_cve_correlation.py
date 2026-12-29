@@ -5,7 +5,8 @@ import unittest
 import urllib.error
 from unittest.mock import patch
 
-from redops.adapters.scanning.nmap import NmapAdapter
+import subprocess
+from redops.adapters.scanning.rustscan import RustscanAdapter
 from redops.adapters.scanning.nvd_cve import NvdCveAdapter, _cpe23
 
 _NMAP_XML = """<nmaprun><host><address addr="127.0.0.1"/><hostnames><hostname name="localhost"/></hostnames>
@@ -39,8 +40,17 @@ def _run(services, responses):
 
 class TestCpe(unittest.TestCase):
     def test_nmap_cpe_is_kept_on_the_open_port_evidence(self):
-        a = NmapAdapter()
-        norm = a.normalize(a.parse(_NMAP_XML))
+        a = RustscanAdapter()
+
+        def fake_run(cmd, **kw):
+            if cmd[0] == "nmap":
+                open(cmd[cmd.index("-oX") + 1], "w").write(_NMAP_XML)
+            return subprocess.CompletedProcess(cmd, 0, "127.0.0.1 -> [9000,1111]\n" if cmd[0] == "rustscan" else "", "")
+
+        a.run_command = fake_run
+        with patch("shutil.which", return_value="/usr/bin/nmap"):
+            proc = a.execute("127.0.0.1", {})
+        norm = a.normalize(a.parse(a.capture_stdout(proc)))
         by_port = {n["port"]: n for n in norm}
         self.assertEqual(by_port[9000]["cpe"], ["cpe:/a:python:python:3.12.3"])
         self.assertNotIn("cpe", by_port[1111])
