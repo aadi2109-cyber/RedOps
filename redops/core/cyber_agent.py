@@ -65,6 +65,12 @@ _TOOL_LIST = [
     },
     {
         "category": "scanner",
+        "tool": "http_probe",
+        "description": "httpx — finds which open ports speak HTTP, with status, title, server and technologies",
+        "options": '{"ports": [80, 8080]}',
+    },
+    {
+        "category": "scanner",
         "tool": "web_path_discovery",
         "description": "ffuf — discovers web paths and directories on HTTP ports",
         "options": '{"ports": [80, 8080], "wordlist": "builtin"}',

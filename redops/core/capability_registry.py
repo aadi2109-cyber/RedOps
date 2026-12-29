@@ -43,6 +43,18 @@ CAPABILITY_REGISTRY: dict[str, Capability] = {
         parallelisable=False, idempotent=True,
         estimated_duration_s=300,
     ),
+    "http_probe": Capability(
+        id="http_probe", name="HTTP Probe", phase="scanning",
+        input_type="port_map", output_type="web_host_list",
+        finding_types=["web_host"],
+        requires=["port_scan"], enables=["web_path_discovery", "web_param_discovery"],
+        target_types=["domain", "ip", "url"],
+        # One GET per open port: which ports speak HTTP, with status, title, server, technologies.
+        opsec_min="CAUTIOUS", noise_level="LOW",
+        parallelisable=True, idempotent=True,
+        estimated_duration_s=60,
+        default_port=80,
+    ),
     "web_path_discovery": Capability(
         id="web_path_discovery", name="Web Path Discovery", phase="scanning",
         input_type="port_map", output_type="path_list",
@@ -153,6 +165,7 @@ TOOL_ALIASES: dict[str, str] = {
     "subfinder": "subdomain_enum",
     "amass": "subdomain_enum",
     "dnsx": "dns_resolution",
+    "httpx": "http_probe",
     "ffuf": "web_path_discovery",
     "form_crawler": "web_param_discovery",
     "owasp_checker": "web_vuln_scan",

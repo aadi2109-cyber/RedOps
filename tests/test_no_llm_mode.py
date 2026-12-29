@@ -117,6 +117,7 @@ class TestEngagementWithoutAModel(unittest.TestCase):
         tools = [e.payload.get("tool") for e in events if e.type == "ToolStarted"]
         # The first objective no longer ends as soon as one criterion is met: parameter discovery ran,
         # which is what unblocks the web vulnerability scan in the next objective.
+        self.assertIn("fixture_probe", tools)  # http_probe runs between the port scan and path discovery
         self.assertIn("form_crawler", tools)
         self.assertIn("owasp_checker", tools)
         self.assertIn("traffic_analyzer", tools)  # the third objective is reached

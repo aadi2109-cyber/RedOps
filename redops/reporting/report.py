@@ -12,7 +12,7 @@ SCHEMA = "redops.findings/1"
 SEVERITIES = ("critical", "high", "medium", "low", "info")
 # Plain facts about the attack surface. They are listed per host, not as findings to work on.
 SURFACE_TYPES = frozenset({"open_port", "service", "web_path", "web_form", "web_param", "subdomain",
-                           "dns_resolution", "live_host"})
+                           "dns_resolution", "live_host", "out_of_scope_host", "web_host"})
 _EVIDENCE_CHARS = 1500
 
 

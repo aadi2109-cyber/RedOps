@@ -381,6 +381,8 @@ class Planner:
         engagement_id: str = "",
         llm_options: dict | None = None,
         rationale: str = "",
+        target: str | None = None,
+        overrides: dict | None = None,
     ) -> Task:
         """
         Public seam for building a Task for an already-chosen Capability.
@@ -389,6 +391,11 @@ class Planner:
         used both by plan()'s own candidate selection and by any other caller
         (e.g. CyberAgent) that has already picked a capability some other way.
         No duck-typed proxies: callers pass the real domain objects they have.
+
+        ``target`` runs the capability against another host than the engagement's (a host
+        found during recon). Scope is still decided by the engine, not here. ``overrides``
+        are trusted, caller-derived options (e.g. the ports found on that host) applied
+        after the data-derived ones; the engine's policy still sanitizes them.
         """
         planner_input = PlannerInput(
             engagement=engagement,
@@ -398,18 +405,22 @@ class Planner:
             operator_notes=operator_notes or [],
             engagement_id=engagement_id,
         )
-        return self._make_task(capability, planner_input, llm_options, rationale=rationale)
+        return self._make_task(capability, planner_input, llm_options, rationale=rationale,
+                               target=target, overrides=overrides)
 
     def _make_task(
         self, cap, input: PlannerInput, llm_options: dict | None = None, rationale: str | None = None,
+        target: str | None = None, overrides: dict | None = None,
     ) -> Task:
-        target = getattr(input.engagement, "target", "") or getattr(input.engagement, "name", "")
+        target = target or getattr(input.engagement, "target", "") or getattr(input.engagement, "name", "")
         engagement_id = input.engagement_id or getattr(input.engagement, "id", "")
         # The one gate every LLM-suggested option passes, for the graph planner and
         # CyberAgent alike. Raises TaskContractError; plan() drops the suggestion
         # and carries on, CyberAgent treats it as a rejected proposal.
         llm_options = validate_llm_options(cap.id, llm_options)
         options = self._build_options(cap, target, engagement_id, input, llm_options)
+        if overrides:
+            options.update(overrides)
         options["engagement_id"] = engagement_id  # trusted; same on every path
         return Task(
             id=str(uuid4()),
@@ -455,6 +466,16 @@ class Planner:
             script_hint = self._parse_script_hint(goal_text)
             if script_hint:
                 options["scripts"] = script_hint
+
+        elif cap.id == "http_probe":
+            port_findings = self._memory.get_findings(
+                engagement_id=engagement_id,
+                filters={"type": "open_port"},
+            )
+            # Every open port: a web server is not always labelled http (an admin page on 8123).
+            ports = sorted({int(getattr(f, "port", 0)) for f in port_findings if getattr(f, "port", None)})
+            if ports:
+                options["ports"] = ports
 
         elif cap.id == "web_path_discovery":
             port_findings = self._memory.get_findings(

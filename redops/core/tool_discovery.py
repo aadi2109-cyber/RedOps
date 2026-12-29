@@ -26,6 +26,8 @@ KNOWN_TOOLS: dict[str, ToolSpec] = {
     "dnsx":      ToolSpec("dnsx",      ["-version"]),
     "rustscan":  ToolSpec("rustscan",  ["--version"]),
     "nmap_discovery": ToolSpec("nmap", ["--version"]),   # host_discovery uses the nmap binary
+    # ProjectDiscovery httpx. The Python library's CLI is also called httpx but rejects -version.
+    "httpx":     ToolSpec("httpx",     ["-version"]),
     "ffuf":      ToolSpec("ffuf",      ["-V"]),
     "nuclei":    ToolSpec("nuclei",    ["-version"]),
     "nikto":     ToolSpec("nikto",     ["-Version"]),

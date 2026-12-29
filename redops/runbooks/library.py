@@ -51,7 +51,7 @@ def get_runbook(runbook_id: str) -> Runbook:
 _INTEL_DOMAIN = ObjectiveTemplate(
     id="obj-intel",
     description="Obtain sufficient target intelligence to identify exploitable paths",
-    capabilities=["subdomain_enum", "dns_resolution", "port_scan", "web_path_discovery", "web_param_discovery"],
+    capabilities=["subdomain_enum", "dns_resolution", "port_scan", "http_probe", "web_path_discovery", "web_param_discovery"],
     success_criteria=["at_least_1_observed:open_port", "at_least_1_observed:web_path"],
     gate=False,
 )
@@ -59,7 +59,7 @@ _INTEL_DOMAIN = ObjectiveTemplate(
 _INTEL_IP = ObjectiveTemplate(
     id="obj-intel-ip",
     description="Enumerate services and web surface on target IP",
-    capabilities=["port_scan", "web_path_discovery", "web_param_discovery"],
+    capabilities=["port_scan", "http_probe", "web_path_discovery", "web_param_discovery"],
     success_criteria=["at_least_1_observed:open_port", "at_least_1_observed:web_path"],
     gate=False,
 )
@@ -101,7 +101,7 @@ _SURFACE_DOMAIN = ObjectiveTemplate(
     description="Fully enumerate web-facing attack surface",
     # web_param_discovery is the prerequisite of web_vuln_scan (see capability_registry);
     # without it the surface-vulns objective's web_vuln_scan could never be unblocked.
-    capabilities=["subdomain_enum", "dns_resolution", "port_scan", "web_path_discovery", "web_param_discovery"],
+    capabilities=["subdomain_enum", "dns_resolution", "port_scan", "http_probe", "web_path_discovery", "web_param_discovery"],
     success_criteria=["at_least_1_verified:web_path"],
     gate=False,
 )
