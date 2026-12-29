@@ -7,7 +7,6 @@ import subprocess
 import unittest
 from unittest.mock import MagicMock, patch
 
-from redops.adapters.scanning.nmap import NmapAdapter
 from redops.adapters.scanning.rustscan import RustscanAdapter
 from redops.core.agent_loop import AgentLoop
 from redops.core.cyber_agent import CyberAgent, ObjectiveReport
@@ -72,19 +71,16 @@ class TestRustscanAdapter(unittest.TestCase):
         self.assertEqual((web["service"], web["version"]), ("http", "nginx 1.25"))
 
 
-class TestPreference(unittest.TestCase):
-    def test_rustscan_preferred_when_installed_nmap_is_fallback(self):
+class TestPortScanResolution(unittest.TestCase):
+    def test_rustscan_is_the_only_port_scan_tool(self):
         reg = PluginRegistry.get_instance()
-        before = {t: reg.get_metadata(t).installed for t in ("rustscan", "nmap")}
+        self.assertEqual([m.tool_id for _, m in reg._registry["port_scan"]], ["rustscan"])
+        before = reg.get_metadata("rustscan").installed
         try:
-            reg.set_installed("nmap", True)
-            reg.set_installed("rustscan", False)
-            self.assertIsInstance(reg.resolve("port_scan"), NmapAdapter)
             reg.set_installed("rustscan", True)
             self.assertIsInstance(reg.resolve("port_scan"), RustscanAdapter)
         finally:
-            for t, v in before.items():
-                reg.set_installed(t, v)
+            reg.set_installed("rustscan", before)
 
 
 def _planner(runbook_id):

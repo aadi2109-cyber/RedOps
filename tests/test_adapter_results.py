@@ -19,7 +19,8 @@ from redops.adapters.results import (
     classify_outcome, should_retry,
 )
 from redops.adapters.scanning.form_crawler import FormCrawlerAdapter
-from redops.adapters.scanning.nmap import NmapAdapter
+from redops.adapters.scanning.nmap_xml import parse_nmap_xml
+from redops.adapters.scanning.rustscan import RustscanAdapter
 from redops.core.event_bus import EventBus
 from redops.core.events import TASK_COMPLETED, TASK_FAILED
 from redops.core.execution_engine import ExecutionEngine
@@ -247,13 +248,15 @@ class TestEngineOutcomes(unittest.TestCase):
 
 
 class TestParserFailuresAreVisible(unittest.TestCase):
-    def test_garbage_nmap_xml_is_not_a_clean_zero_result(self):
-        adapter = NmapAdapter()
+    def test_garbage_port_scan_output_is_not_a_clean_zero_result(self):
+        adapter = RustscanAdapter()
         adapter.report.record_ok()  # the process exited 0
-        self.assertEqual(adapter.parse("<nmaprun><host>"), [])
+        self.assertEqual(adapter.parse("Segmentation fault\n"), [])
         self.assertEqual((adapter.report.completed, adapter.report.failed), (0, 1))
         self.assertIs(classify_outcome(adapter.report, 0), AdapterOutcome.FAILED)
         self.assertEqual(adapter.report.errors[0].kind, ErrorKind.PARSE)
+        with self.assertRaises(ValueError):
+            parse_nmap_xml("<nmaprun><host>")
 
 
 class _Handler(BaseHTTPRequestHandler):
