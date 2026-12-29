@@ -25,6 +25,7 @@ import logging
 from dataclasses import dataclass, field
 
 from redops.core.capability_registry import TOOL_ALIASES as _TOOL_ALIASES
+from redops.core.task_executor import NOT_RECORDED, TaskExecutor
 from redops.core.task_contract import LLM_OPTION_KEYS, LoopGuard, TaskContractError, validate_llm_options
 from redops.core.budget import BudgetExceeded
 from redops.kernel.facts import sanitize_untrusted
@@ -39,8 +40,7 @@ _MAX_PREREQ_DEPTH = 4
 # A reply is one JSON object, but models often write reasoning first and list many URLs; a
 # 400-token cap cut such replies off mid-JSON, which then failed to parse.
 _MAX_REPLY_TOKENS = 1200
-# Not outcomes of the capability itself: retried after prerequisites / refused before running.
-_NOT_RECORDED = frozenset({"prereq_blocked", "loop_guard"})
+_NOT_RECORDED = NOT_RECORDED  # kept for callers that import it from here
 
 _SYSTEM_PROMPT = (
     "You are a cyber agent executing an authorized penetration test. "
@@ -185,6 +185,7 @@ class CyberAgent:
         self._memory = memory_manager
         self._bus = event_bus
         self._settings = settings
+        self._executor = TaskExecutor(planner, execution_engine, memory_manager)
 
     def is_available(self) -> bool:
         """True if LLM is configured and reachable for cloud calls."""
@@ -500,38 +501,13 @@ class CyberAgent:
 
     async def _execute_capability(
         self, cap_id: str, options: dict, engagement, target_type, objective, engagement_id: str,
-        guard: LoopGuard | None = None,
+        guard: LoopGuard | None = None, tool_id: str | None = None,
     ):
-        """Run one capability through the ExecutionEngine and record a successful run."""
-        from redops.core.capability_registry import get_capability
-
-        options = dict(options)
-        eng_target = str(getattr(engagement, "target", "") or "")
-        if guard is not None:
-            refusal = guard.admit(cap_id, eng_target, options)
-            if refusal:
-                return TaskResult(task_id="", status="loop_guard", error=refusal)
-        capability = get_capability(cap_id)
-        task = self._planner.make_task(
-            capability,
-            engagement,
-            target_type,
-            objective=objective,
-            engagement_id=engagement_id,
-            llm_options=options,
-            rationale=f"CyberAgent selected {cap_id}",
+        """Run one capability through the shared TaskExecutor (engine path, no LLM)."""
+        return await self._executor.execute(
+            cap_id, options, engagement, target_type, objective, engagement_id,
+            guard=guard, tool_id=tool_id,
         )
-        result = await self._engine.execute_task(task)
-        if guard is not None and result.status == "prereq_blocked":
-            guard.forget(cap_id, eng_target, options)  # will be retried after its prerequisites
-        if result.status in USABLE_STATUSES or result.status not in _NOT_RECORDED:
-            # Failed/blocked runs are recorded too, so the planning context's FAILED
-            # line tells the model what did not work. Completion checks only count
-            # USABLE_STATUSES, so recording a failure never satisfies a prerequisite.
-            self._memory.record_capability_run(cap_id, engagement_id, status=result.status)
-        for finding in result.findings:
-            self._memory.write_finding(finding)
-        return result
 
     async def _ensure_prereqs(
         self, cap_id: str, engagement, target_type, objective, engagement_id: str, depth: int,

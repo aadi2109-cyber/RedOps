@@ -84,13 +84,19 @@ class PluginRegistry:
         capability_id: str,
         target_type: "str | None" = None,
         opsec_policy: "object | None" = None,
+        tool_id: "str | None" = None,
     ) -> "object | None":
         """
         Returns best installed adapter instance for capability, or None.
         Selection priority: installed → meets opsec → first match wins.
         Planner treats None as capability unavailable.
+
+        tool_id pins one tool: only that tool's adapter is considered, and it must still
+        be installed and meet the opsec level. A pin never falls back to another tool.
         """
         candidates = self._registry.get(capability_id, [])
+        if tool_id is not None:
+            candidates = [c for c in candidates if c[1].tool_id == tool_id]
         opsec_level = getattr(opsec_policy, "level", "NORMAL") if opsec_policy else "NORMAL"
         for adapter_class, meta in sorted(candidates, key=lambda c: c[1].priority):  # stable
             if not meta.installed:

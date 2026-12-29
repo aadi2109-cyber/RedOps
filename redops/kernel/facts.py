@@ -21,6 +21,16 @@ from pathlib import Path
 # forge a new prompt line or break out of the untrusted-data fence, and bounds
 # length so a single field can't dominate the context budget.
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+# Characters a person cannot see but a model reads: C1 controls (U+0085 is left to the
+# whitespace collapse), soft hyphen, Arabic letter mark, Mongolian free variation selectors,
+# zero-width and direction marks, bidi embeddings/isolates, invisible operators, variation
+# selectors, the BOM, and the whole Unicode tag block with the variation selector supplement.
+# They can spell hidden instructions inside a banner, page or form field. Removed, not spaced,
+# so a word split by one stays one word.
+_INVISIBLE_RE = re.compile(
+    "[\u0080-\u0084\u0086-\u009f\u00ad\u061c\u180b-\u180f\u200b-\u200f"
+    "\u202a-\u202e\u2060-\u206f\ufe00-\ufe0f\ufeff\U000e0000-\U000e0fff]"
+)
 _FENCE_MARKER = "UNTRUSTED OBSERVED DATA"
 
 
@@ -28,6 +38,7 @@ def sanitize_untrusted(text, max_len: int = 200) -> str:
     if not isinstance(text, str):
         text = str(text)
     text = _CONTROL_RE.sub(" ", text)        # kill newlines / control chars
+    text = _INVISIBLE_RE.sub("", text)       # hidden Unicode (tags, zero-width, bidi, ...)
     text = text.replace(_FENCE_MARKER, "[redacted-marker]")  # no fence spoofing
     text = re.sub(r"\s+", " ", text).strip()  # collapse whitespace
     if len(text) > max_len:
