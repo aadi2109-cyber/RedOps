@@ -9,11 +9,13 @@ from dataclasses import dataclass, field
 from redops.core.events import (
     FAILURE_ESCALATED,
     GOAL_ACHIEVED,
+    HOST_FANOUT,
     OPERATOR_ABORTED,
     Event,
 )
 import logging
 
+from redops.core import host_fanout
 from redops.core.planner import ExecutionPlan
 from redops.core.task_contract import LoopGuard
 from redops.core.target import detect_target_type
@@ -57,6 +59,8 @@ class AgentLoop:
         self._failure_count = 0
         self._consecutive_failures = 0
         self._cyber_agent = None   # set via set_cyber_agent() when LLM available
+        self._fanned_out: set[str] = set()      # objective ids whose discovered hosts were handled
+        self._fanned_hosts: set[str] = set()    # hosts already scanned by a fan-out
 
         self._bus.subscribe(OPERATOR_ABORTED, self._on_abort)
         self._bus.subscribe(GOAL_ACHIEVED,    self._on_goal_achieved)
@@ -111,10 +115,15 @@ class AgentLoop:
 
             # Nothing in the active objective can run any more: settle it (naming what did not run)
             # and move to the next objective instead of ending the whole engagement.
-            if (not plan.tasks and plan.parallel_group is None and not plan.gate_required
-                    and self._settle_objective(engagement_id, target_type, unrun, failed_objectives)):
-                iteration += 1
-                continue
+            if not plan.tasks and plan.parallel_group is None and not plan.gate_required:
+                # The objective's own capabilities are done: scan the hosts it discovered.
+                await self._fan_out_hosts(
+                    engagement, engagement_id,
+                    str(target_type.value) if hasattr(target_type, "value") else str(target_type), unrun,
+                )
+                if self._settle_objective(engagement_id, target_type, unrun, failed_objectives):
+                    iteration += 1
+                    continue
 
             if self._should_exit(plan, iteration):
                 break
@@ -177,6 +186,124 @@ class AgentLoop:
             unrun_capabilities=unrun,
         )
 
+    async def _fan_out_hosts(self, engagement, engagement_id: str, target_type_str: str, unrun: list,
+                             objective=None) -> None:
+        """Run the objective's per-host capabilities against every in-scope host recon discovered.
+
+        Runs once per objective, after its own capabilities. Every discovered host gets a logged
+        decision (scheduled, or skipped with the reason). There is no host cap. Each task goes
+        through the ExecutionEngine, so scope, policy, opsec and gates apply as for any task."""
+        log = logging.getLogger(__name__)
+        obj = objective or (self._orchestrator.get_active_objective() if self._orchestrator else None)
+        if obj is None or self._aborted:
+            return
+        obj_id = getattr(obj, "id", "")
+        if obj_id in self._fanned_out:
+            return
+        obj_caps = list(getattr(obj, "capabilities", None) or [])
+        caps = [c for c in host_fanout.FANOUT_CAPABILITIES if c in obj_caps]
+        if "port_scan" not in caps:
+            return
+        self._fanned_out.add(obj_id)
+        if target_type_str != "domain":
+            log.info("[HostFanout] %s: target type %s has no discovered subdomains to scan", obj_id, target_type_str)
+            return
+        done = set(self._memory.get_completed_capabilities(engagement_id))
+        if "port_scan" not in done:
+            log.warning("[HostFanout] %s: the engagement target's port scan did not complete, so discovered "
+                        "hosts are not scanned", obj_id)
+            return
+
+        apex = str(getattr(engagement, "target", "") or "")
+        hosts = host_fanout.discover_hosts(self._memory.get_findings(engagement_id=engagement_id), apex)
+        if not hosts:
+            log.info("[HostFanout] %s: no subdomains discovered; nothing to fan out to", obj_id)
+            return
+        decisions = host_fanout.decide(hosts, self._engine.scope_gate, self._fanned_hosts,
+                                       dns_ran="dns_resolution" in done)
+        scheduled = [d for d in decisions if d.decision == "scheduled"]
+        log.info("[HostFanout] %s: %d host(s) discovered, %d to scan, %d skipped",
+                 obj_id, len(decisions), len(scheduled), len(decisions) - len(scheduled))
+        for d in decisions:
+            self._record_fanout_decision(engagement_id, d)
+
+        from redops.core.capability_registry import get_capability
+        scanned = 0
+        for index, d in enumerate(scheduled, 1):
+            if self._aborted:
+                log.warning("[HostFanout] aborted by the operator before %s", d.host)
+                break
+            log.info("[HostFanout] host %d/%d: %s", index, len(scheduled), d.host)
+            self._fanned_hosts.add(d.host)
+            found: list = []
+            for cap_id in caps:
+                if self._aborted:
+                    break
+                overrides: dict = {}
+                if cap_id == "http_probe":
+                    ports = host_fanout.open_ports(found)
+                    if not ports:
+                        continue
+                    overrides = {"ports": ports}
+                elif cap_id == "web_path_discovery":
+                    ports = host_fanout.http_ports(found)
+                    if not ports:
+                        log.info("[HostFanout] %s: no HTTP port found; %s skipped", d.host, cap_id)
+                        continue
+                    overrides = {"ports": ports}
+                elif cap_id == "web_param_discovery":
+                    urls = host_fanout.web_urls(found)
+                    if not urls:
+                        log.info("[HostFanout] %s: no web path found; %s skipped", d.host, cap_id)
+                        continue
+                    overrides = {"urls": urls, "ports": host_fanout.http_ports(found)}
+                task = self._planner.make_task(
+                    get_capability(cap_id), engagement, "domain", objective=obj, engagement_id=engagement_id,
+                    rationale=f"host fan-out: {cap_id} on discovered host {d.host}",
+                    target=d.host, overrides=overrides,
+                )
+                result = await self._engine.execute_task(task)
+                for finding in result.findings:
+                    self._memory.write_finding(finding)
+                found.extend(result.findings)
+                log.info("[HostFanout] %s: %s -> %s (%d finding(s))", d.host, cap_id, result.status,
+                         len(result.findings))
+                if result.status not in USABLE_STATUSES:
+                    reason = result.error or result.status
+                    unrun.append({"objective": getattr(obj, "description", obj_id),
+                                  "capability": f"{cap_id} on {d.host}", "reason": f"{result.status}: {reason}"})
+                    log.warning("[HostFanout] %s: %s did not complete (%s)", d.host, cap_id, reason)
+                    if cap_id == "port_scan":
+                        break   # nothing to build the web steps on
+            scanned += 1
+
+        skipped = [d for d in decisions if d.decision == "skipped"]
+        self._memory.update_phase_summary(
+            "host_fanout",
+            f"host_fanout: {len(decisions)} discovered host(s), {scanned} scanned, {len(skipped)} skipped "
+            f"({sum(1 for d in skipped if d.scope_related)} out of scope)",
+        )
+
+    def _record_fanout_decision(self, engagement_id: str, d) -> None:
+        """Log, publish and audit one host decision; keep out-of-scope hosts as findings."""
+        log = logging.getLogger(__name__)
+        payload = {"host": d.host, "decision": d.decision, "reason": d.reason,
+                   "sources": d.sources, "resolved": d.resolved}
+        if d.decision == "skipped":
+            log.info("[HostFanout] skipped %s: %s (found by %s)", d.host, d.reason, ", ".join(d.sources))
+        self._bus.publish(Event(type=HOST_FANOUT, engagement_id=engagement_id, publisher="agent_loop",
+                                payload=payload))
+        self._engine.audit("host_fanout", engagement_id=engagement_id, **payload)
+        if d.scope_related:
+            from redops.models.finding import Finding
+            self._memory.write_finding(Finding(
+                engagement_id=engagement_id, phase="recon", title=d.host, severity="info",
+                description=f"Discovered host not scanned: {d.reason}",
+                evidence={"host": d.host, "reason": d.reason, "sources": d.sources, "resolved": d.resolved},
+                type="out_of_scope_host", target=d.host, producing_tool="redops",
+                producing_module="host_fanout",
+            ))
+
     def _settle_objective(self, engagement_id: str, target_type, unrun: list, failed: list) -> bool:
         """The active objective has nothing left to run: record what never ran and why, close it
         (FAILED when none of its capabilities ran) and advance. False when there is no next objective."""
@@ -213,6 +340,7 @@ class AgentLoop:
         _log = _logging.getLogger(__name__)
         all_findings: list = []
         failed_objectives: list[str] = []
+        fanout_unrun: list[dict] = []
         last_obj = None
         baseline_done = False
 
@@ -273,6 +401,9 @@ class AgentLoop:
                 obj.id, report.status, report.findings_count, report.iterations,
             )
 
+            if report.status == "completed":
+                await self._fan_out_hosts(engagement, engagement_id, target_type_str, fanout_unrun, objective=obj)
+
             # "skipped": the operator chose to skip it (e.g. a silent capture). Not a failure;
             # the skipped task still makes the run's verdict INCOMPLETE.
             if report.status not in ("completed", "skipped"):
@@ -297,6 +428,8 @@ class AgentLoop:
             status = "aborted"
         elif failed_objectives:
             status = "failed"
+        elif fanout_unrun:
+            status = "partial"
         else:
             status = "complete"
         return EngagementResult(
@@ -307,6 +440,7 @@ class AgentLoop:
             duration_seconds=duration,
             cost_summary={},
             failed_objectives=failed_objectives,
+            unrun_capabilities=fanout_unrun,
         )
 
     async def _run_investigations(self, engagement, engagement_id: str, target_type_str: str, objective):

@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 # Keys the LLM may suggest, per capability. Capabilities not listed take none.
 LLM_OPTION_KEYS: dict[str, frozenset[str]] = {
     "port_scan": frozenset({"ports", "port", "timing", "scripts"}),
+    "http_probe": frozenset({"ports", "port"}),
     "web_path_discovery": frozenset({"ports", "port", "wordlist"}),
     "web_param_discovery": frozenset({"ports", "port", "urls"}),
     "web_vuln_scan": frozenset({"ports", "port", "targets"}),
