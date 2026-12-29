@@ -123,8 +123,6 @@ class RedOpsOrchestrator:
             self._runbook, self.event_bus,
             decision_engine=self.decision_engine,
         )
-        self.lifecycle = FindingLifecycle(self.event_bus, self.memory_manager)
-
         # Kernel workflow engine — LLM-driven goal decomposition
         self.workflow_engine = WorkflowEngine(self.agent_router, settings)
 
@@ -142,6 +140,13 @@ class RedOpsOrchestrator:
             self.event_bus.subscribe(event_type, self.memory_manager.on_event)
             if audit_logger and hasattr(audit_logger, "on_event"):
                 self.event_bus.subscribe(event_type, audit_logger.on_event)
+
+        # After the memory subscription above: the bus calls handlers in subscription order,
+        # and the lifecycle looks the finding up, so it must already be stored.
+        from redops.kernel.relations import RelationStore
+        self.relation_store = RelationStore(self.memory_manager.connection)
+        self.relation_store.bind_fact_store(self.memory_manager)
+        self.lifecycle = FindingLifecycle(self.event_bus, self.memory_manager, self.relation_store)
 
         self.event_bus.subscribe(FINDING_CREATED,    self._check_goal_success)
         self.event_bus.subscribe(FAILURE_ESCALATED,  self._handle_failure)
