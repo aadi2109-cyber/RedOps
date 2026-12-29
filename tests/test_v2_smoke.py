@@ -326,25 +326,27 @@ class TestAdapterLifecycle(unittest.TestCase):
         adapter = SubfinderAdapter()
         adapter.prepare()  # should not raise even if binary missing
 
+    # subfinder is a manifest-driven adapter (redops/tools/subfinder.yaml): its intermediate
+    # records are generic, so these tests check what comes out of parse -> normalize -> findings.
     def test_subfinder_parse(self):
         from redops.adapters.recon.subfinder import SubfinderAdapter
         adapter = SubfinderAdapter()
         parsed = adapter.parse("sub1.example.com\nsub2.example.com\n")
         self.assertEqual(len(parsed), 2)
-        self.assertEqual(parsed[0]["subdomain"], "sub1.example.com")
+        self.assertEqual(adapter.normalize(parsed)[0]["target"], "sub1.example.com")
 
     def test_subfinder_normalize(self):
         from redops.adapters.recon.subfinder import SubfinderAdapter
         adapter = SubfinderAdapter()
-        normalized = adapter.normalize([{"subdomain": "sub.example.com"}])
+        normalized = adapter.normalize(adapter.parse("Sub.Example.com"))
         self.assertEqual(normalized[0]["type"], "subdomain")
-        self.assertEqual(normalized[0]["value"], "sub.example.com")
+        self.assertEqual(normalized[0]["evidence"]["value"], "sub.example.com")
 
     def test_subfinder_produce_findings(self):
         from redops.adapters.recon.subfinder import SubfinderAdapter
         from redops.models.finding import Finding
         adapter = SubfinderAdapter()
-        findings = adapter.produce_findings([{"type": "subdomain", "value": "sub.example.com", "confidence": "MEDIUM"}], "eng-1")
+        findings = adapter.produce_findings(adapter.normalize(adapter.parse("sub.example.com")), "eng-1")
         self.assertEqual(len(findings), 1)
         self.assertIsInstance(findings[0], Finding)
         self.assertEqual(findings[0].producing_tool, "subfinder")

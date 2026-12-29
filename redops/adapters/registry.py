@@ -4,7 +4,6 @@ from __future__ import annotations
 # The v0.1 ADAPTER_REGISTRY dict is retained for backwards-compat reference only;
 # v0.2 resolution goes through redops.core.plugin_registry.PluginRegistry.
 
-from redops.adapters.recon.subfinder import SubfinderAdapter
 from redops.adapters.recon.amass import AmassAdapter
 from redops.adapters.recon.dnsx import DnsxAdapter
 # rustscan is the only port_scan tool; it hands the open ports to the nmap binary for -sV.
@@ -19,6 +18,12 @@ from redops.adapters.scanning.owasp_checker import OwaspCheckerAdapter
 from redops.adapters.scanning.traffic_analyzer import TrafficAnalyzerAdapter
 from redops.adapters.scanning.asset_analyzer import AssetAnalyzerAdapter
 from redops.adapters.exploitation.sqlmap import SqlmapAdapter
+# Declarative tools (YAML manifests): subfinder ships as one, and operators add their own under
+# ~/.redops/tools. Loaded here so every entry point that imports this module sees them.
+from redops.tools.loader import builtin_adapter_class, load_all
+
+TOOL_MANIFEST_REPORT = load_all()
+SubfinderAdapter = builtin_adapter_class("subfinder")
 
 ADAPTER_REGISTRY: dict[str, dict[str, type]] = {
     "recon": {

@@ -8,9 +8,11 @@ Bump `version` in `pyproject.toml` in the same commit.
 
 ### Security
 - Text from targets is stripped of invisible Unicode (tag characters, variation selectors, zero-width and bidi controls, C1 controls, soft hyphen) before it reaches the model, so hidden instructions in a banner, page or form field no longer pass `sanitize_untrusted`.
+
 ### Added
 - Host fan-out: the hosts that `subdomain_enum` / `dns_resolution` discover are now scanned, not only the engagement target. When an objective that runs `port_scan` finishes (domain targets), every discovered host runs `port_scan`, `http_probe`, `web_path_discovery` and `web_param_discovery` (those the objective names) against its own ports and paths, through the same engine, so scope, policy, opsec and gates apply. There is no host cap. Every host gets a logged decision (`HostFanout` event and `host_fanout` ledger record): scheduled, or skipped with the reason (out of scope, denied, resolves into a denied range, no DNS address, already scanned). Hosts skipped for scope are kept as `out_of_scope_host` findings and are never touched; a failed per-host step is listed under **Not covered** and makes the run `partial`. See `docs/recon-fanout.md`.
 - `http_probe` capability (adapter `httpx`, ProjectDiscovery): after the port scan, probes the open ports for HTTP and reports `web_host` findings (URL, status, title, server, technologies, redirect target). Redirects are followed only within the same host and update checks are off. Part of the first recon objective of the `web-surface`, `api-audit` and `full-pentest` chains; needs the `httpx` binary, otherwise it is listed as not run.
+- Tool manifests: a command-line tool for an existing capability is described in YAML and registered as an adapter, from `redops/tools/*.yaml` (built in) or `~/.redops/tools/*.yaml` (operator-installed, `REDOPS_TOOLS_DIR` overrides). `subfinder` is the first, replacing its Python adapter with identical findings. See `docs/tool-manifests.md`.
 - `ExecutionEngine.scope_gate` and `ExecutionEngine.audit()`, and `Planner.make_task(target=, overrides=)`, for work against a host other than the engagement target.
 
 ### Changed

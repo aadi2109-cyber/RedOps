@@ -21,7 +21,6 @@ class ToolSpec:
 
 
 KNOWN_TOOLS: dict[str, ToolSpec] = {
-    "subfinder": ToolSpec("subfinder", ["--version"]),
     "amass":     ToolSpec("amass",     ["-version"]),
     "dnsx":      ToolSpec("dnsx",      ["-version"]),
     "rustscan":  ToolSpec("rustscan",  ["--version"]),
