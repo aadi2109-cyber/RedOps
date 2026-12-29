@@ -315,7 +315,9 @@ class ExecutionEngine:
         opsec_level = getattr(self._runbook, "opsec_level", "NORMAL") if self._runbook else "NORMAL"
         opsec = get_policy(opsec_level)
         target_type = getattr(task, "target_type", None)
-        adapter = self._registry.resolve(task.capability, target_type, opsec)
+        pinned = getattr(task, "tool_id", None)
+        adapter = (self._registry.resolve(task.capability, target_type, opsec, tool_id=pinned)
+                   if pinned else self._registry.resolve(task.capability, target_type, opsec))
         if adapter is None:
             self._publish(Event(
                 type=CAPABILITY_UNAVAILABLE, engagement_id=engagement_id,
@@ -324,7 +326,8 @@ class ExecutionEngine:
             ))
             result = TaskResult(
                 task_id=task.id, status="capability_unavailable",
-                error=f"No tool available for capability={task.capability}",
+                error=(f"No tool available for capability={task.capability}"
+                       + (f" with tool={pinned}" if pinned else "")),
             )
             self._publish(Event(
                 type=TASK_FAILED, engagement_id=engagement_id,

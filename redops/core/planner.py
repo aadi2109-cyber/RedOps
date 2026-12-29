@@ -31,6 +31,9 @@ class Task:
     engagement_id: str = ""
     expected_finding_type: str | None = None
     rationale: str = ""   # why this task was chosen (LLM ranking / CyberAgent) — for the audit ledger
+    # Optional pin to one tool for the capability. Set by the harness after it validated the
+    # request (never read from LLM options); None lets the registry pick the best tool.
+    tool_id: str | None = None
 
 
 @dataclass

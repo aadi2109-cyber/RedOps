@@ -6,7 +6,11 @@ Bump `version` in `pyproject.toml` in the same commit.
 
 ## Unreleased
 
+### Security
+- Text from targets is stripped of invisible Unicode (tag characters, variation selectors, zero-width and bidi controls, C1 controls, soft hyphen) before it reaches the model, so hidden instructions in a banner, page or form field no longer pass `sanitize_untrusted`.
+
 ### Changed
+- `CyberAgent` runs capabilities through a shared `TaskExecutor` (`redops/core/task_executor.py`); behaviour is unchanged. `PluginRegistry.resolve()` takes an optional `tool_id` and `Task` an optional `tool_id` pin: only that tool is considered, with no fallback, and it must be installed and meet the OPSEC level. Nothing sets a pin yet.
 - The standalone `nmap` port-scan adapter is removed. `rustscan` is the only `port_scan` tool; it still runs the `nmap` binary (`-sV`) on just the ports it found, so `nmap` stays a runtime dependency. Without `rustscan`, `port_scan` is unavailable.
 
 ### Fixed
