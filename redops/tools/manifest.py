@@ -9,7 +9,8 @@ See docs/tool-manifests.md for the field reference.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from typing import NoReturn
 
 from redops.core.capability_registry import CAPABILITY_REGISTRY
 from redops.core.task_contract import LLM_OPTION_KEYS
@@ -93,7 +94,7 @@ class ToolManifest:
     builtin: bool = False
 
 
-def _fail(source: str, message: str):
+def _fail(source: str, message: str) -> NoReturn:
     raise ManifestError(f"{source}: {message}")
 
 

@@ -104,7 +104,9 @@ def load_all(registry: PluginRegistry | None = None, operator_dir: Path | None =
     return report
 
 
-def builtin_adapter_class(tool_id: str) -> type | None:
+def builtin_adapter_class(tool_id: str) -> type:
     """The adapter class registered for a built-in manifest (for the legacy ADAPTER_REGISTRY dict)."""
-    registry = PluginRegistry.get_instance()
-    return registry.get_by_tool_id(tool_id)
+    adapter_class = PluginRegistry.get_instance().get_by_tool_id(tool_id)
+    if adapter_class is None:
+        raise KeyError(f"no tool {tool_id!r} is registered; was it loaded with load_all()?")
+    return adapter_class
