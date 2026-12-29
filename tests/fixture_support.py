@@ -91,6 +91,17 @@ class FakePortScan(_FakeScanAdapter):
                         port=i["port"]) for i in normalized]
 
 
+class FakeHttpProbe(_FakeScanAdapter):
+    name = "fixture_probe"
+    phase = "scanning"
+
+    def produce_findings(self, normalized, engagement_id):
+        return [Finding(engagement_id=engagement_id, phase=self.phase, title=f"http://{i['target']}:{i['port']}/ [200]",
+                        severity="info", description="HTTP service", evidence={**i, "url": f"http://{i['target']}:{i['port']}/"},
+                        type="web_host", target=i["target"], producing_tool=self.name, tool_version="fixture",
+                        producing_module="scanning", port=i["port"]) for i in normalized]
+
+
 class FakePathDiscovery(_FakeScanAdapter):
     name = "fixture_paths"
     phase = "scanning"
@@ -165,6 +176,7 @@ def offline_runtime(workdir: Path, port: int):
     registry._registry = {cap: e for cap, e in registry._registry.items() if e}
     registry._by_tool_id = {t: m for t, m in saved[1].items() if t in keep}
     registry.register("port_scan", FakePortScan, _meta("fixture_ports", "port_scan", "scanning"))
+    registry.register("http_probe", FakeHttpProbe, _meta("fixture_probe", "http_probe", "scanning"))
     registry.register("web_path_discovery", FakePathDiscovery, _meta("fixture_paths", "web_path_discovery", "scanning"))
 
     def scan(self):

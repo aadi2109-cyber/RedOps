@@ -385,6 +385,16 @@ class ExecutionEngine:
                              "address": d.get("address")},
                 ))
 
+    @property
+    def scope_gate(self):
+        """The engagement's scope gate (read-only use: callers ask it, never change it)."""
+        return self._scope_gate
+
+    def audit(self, event: str, **fields) -> bool:
+        """Write a caller-supplied audit record (e.g. a host-fan-out decision). Same
+        guarantees as the engine's own records: a failure flips audit health to degraded."""
+        return self._ledger_emit(event, **fields)
+
     def _ledger_emit(self, event: str, operation_id: str | None = None, **fields) -> bool:
         """Write an audit record. True if it is durably in the ledger (or audit is
         disabled); False if the ledger is unavailable. A failure is never

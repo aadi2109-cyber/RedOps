@@ -10,6 +10,7 @@ from redops.adapters.recon.dnsx import DnsxAdapter
 # rustscan is the only port_scan tool; it hands the open ports to the nmap binary for -sV.
 from redops.adapters.scanning.rustscan import RustscanAdapter
 from redops.adapters.scanning.nmap_discovery import NmapDiscoveryAdapter
+from redops.adapters.scanning.httpx_probe import HttpxAdapter
 from redops.adapters.scanning.ffuf import FfufAdapter
 from redops.adapters.scanning.nuclei import NucleiAdapter
 from redops.adapters.scanning.nvd_cve import NvdCveAdapter
@@ -28,6 +29,7 @@ ADAPTER_REGISTRY: dict[str, dict[str, type]] = {
     "scanning": {
         "rustscan": RustscanAdapter,
         "nmap_discovery": NmapDiscoveryAdapter,
+        "httpx": HttpxAdapter,
         "ffuf": FfufAdapter,
         "nuclei": NucleiAdapter,
     },

@@ -28,12 +28,12 @@ def detect_target_type(target: str) -> TargetType:
 # Capabilities valid per target type — used by planner filter
 TARGET_CAPABILITY_MAP: dict[str, list[str]] = {
     TargetType.DOMAIN: [
-        "subdomain_enum", "dns_resolution", "port_scan",
+        "subdomain_enum", "dns_resolution", "port_scan", "http_probe",
         "web_path_discovery", "web_param_discovery", "vuln_scan", "web_vuln_scan",
         "http_traffic_analysis", "client_asset_analysis", "cve_correlation", "exploitation", "post_exploitation",
     ],
     TargetType.IP: [
-        "port_scan", "web_path_discovery", "web_param_discovery", "vuln_scan",
+        "port_scan", "http_probe", "web_path_discovery", "web_param_discovery", "vuln_scan",
         "web_vuln_scan", "http_traffic_analysis", "client_asset_analysis", "cve_correlation", "exploitation",
         "post_exploitation",
     ],
@@ -42,7 +42,7 @@ TARGET_CAPABILITY_MAP: dict[str, list[str]] = {
         "cve_correlation", "exploitation", "post_exploitation",
     ],
     TargetType.URL: [
-        "port_scan", "web_path_discovery", "web_param_discovery",
+        "port_scan", "http_probe", "web_path_discovery", "web_param_discovery",
         "vuln_scan", "web_vuln_scan", "http_traffic_analysis", "client_asset_analysis", "cve_correlation", "exploitation",
     ],
     TargetType.ASN: [
