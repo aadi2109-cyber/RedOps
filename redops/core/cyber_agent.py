@@ -30,6 +30,8 @@ from redops.core.task_contract import LLM_OPTION_KEYS, LoopGuard, TaskContractEr
 from redops.core.budget import BudgetExceeded
 from redops.kernel.facts import sanitize_untrusted
 from redops.llm.base import CompletionOptions, LLMTransportError
+from redops.llm.model_profile import DEFAULT_SHARE, ModelProfile, planning_budget, profile_for
+from redops.llm.tokens import count_tokens
 
 logger = logging.getLogger(__name__)
 
@@ -186,6 +188,7 @@ class CyberAgent:
         self._bus = event_bus
         self._settings = settings
         self._executor = TaskExecutor(planner, execution_engine, memory_manager)
+        self._objective_log: dict[str, list[str]] = {}   # engagement id -> how its finished objectives ended
 
     def is_available(self) -> bool:
         """True if LLM is configured and reachable for cloud calls."""
@@ -248,7 +251,22 @@ class CyberAgent:
         """
         Run tools until the objective is done or max_iterations hit.
         Returns None if LLM is unavailable (caller should fall back).
+
+        How each objective ended is kept, and shown to the model as EARLIER OBJECTIVES in the
+        objectives that follow.
         """
+        report = await self._run_objective(
+            objective, engagement, engagement_id, target, target_type, goal_description)
+        if report is not None:
+            desc = sanitize_untrusted(getattr(objective, "description", str(objective)), 120)
+            summary = sanitize_untrusted(report.summary or "", 200)
+            self._objective_log.setdefault(engagement_id, []).append(
+                f"{desc}: {report.status}" + (f" ({summary})" if summary else ""))
+        return report
+
+    async def _run_objective(
+        self, objective, engagement, engagement_id: str, target: str, target_type: str, goal_description: str,
+    ) -> ObjectiveReport | None:
         if not self.is_available():
             return None
 
@@ -274,9 +292,16 @@ class CyberAgent:
         last_problem = ""  # why the latest iteration produced no tool run
         guard = LoopGuard(max_iterations=_MAX_ITERATIONS, max_tool_calls=_MAX_TOOL_CALLS)
         feedback = ""  # outcome of the previous iteration, shown to the model next time
+        recent_actions: list[str] = []   # the last few actions with their results, shown as RECENT ACTIONS
+        focus_types = self._focus_types(caps)
 
         for iteration in range(_MAX_ITERATIONS):
-            ctx = self._memory.get_planning_context(max_tokens=2000, engagement_id=engagement_id)
+            budget = self._context_budget(
+                goal_description, obj_desc, done_when, target_type, feedback)
+            ctx = self._memory.get_planning_context(
+                max_tokens=budget.tokens, engagement_id=engagement_id, focus_types=focus_types,
+                recent_actions=recent_actions, earlier_objectives=list(self._objective_log.get(engagement_id, ())),
+            )
             ctx_text = getattr(ctx, "text", str(ctx))
 
             try:
@@ -408,6 +433,8 @@ class CyberAgent:
 
             all_findings.extend(result.findings)
             feedback = self._describe_result(cap_id, result)
+            recent_actions.append(feedback)
+            del recent_actions[:-3]
 
             if result.status in USABLE_STATUSES:
                 successful_runs += 1
@@ -599,6 +626,54 @@ class CyberAgent:
         reason = sanitize_untrusted(result.error or "no detail", 300)
         return f"{cap_id} -> {result.status}: {reason}. Do not repeat it unchanged."
 
+    def _build_prompt(
+        self, goal: str, objective: str, done_when: str, context: str, target_type: str, feedback: str,
+    ) -> str:
+        tool_list_text, unavailable, valid_names = self._render_tools(target_type)
+        return _TOOL_PROMPT_TEMPLATE.format(
+            goal=goal,
+            objective_description=objective,
+            done_when=done_when,
+            context=context,
+            rules=_RULES,
+            tool_list=tool_list_text,
+            unavailable=unavailable,
+            feedback=feedback or "(none yet: this is your first action)",
+            valid_names=valid_names,
+        )
+
+    def _setting(self, name: str, default, kind):
+        value = getattr(self._settings, name, default)
+        return value if isinstance(value, kind) and not isinstance(value, bool) else default
+
+    def _smallest_window(self) -> ModelProfile:
+        """The window the prompt must fit: the cloud model's, or the local fallback's when the
+        run may fall back to it (a prompt built for the larger one would not fit the smaller)."""
+        cloud = profile_for(self._setting("cloud_model", "", str), self._settings)
+        if self._setting("llm_cloud_fallback_policy", "warn_and_fallback", str) != "warn_and_fallback":
+            return cloud
+        local = profile_for(self._setting("local_reasoning_model", "", str), self._settings, local=True)
+        return min(cloud, local, key=lambda p: p.context_window)
+
+    def _context_budget(self, goal: str, objective: str, done_when: str, target_type: str, feedback: str):
+        """Tokens the planning context may use in this iteration's prompt."""
+        profile = self._smallest_window()
+        fixed = count_tokens(self._build_prompt(goal, objective, done_when, "", target_type, feedback))
+        override = self._setting("context_budget_tokens", None, int)
+        share = self._setting("context_share", DEFAULT_SHARE, float)
+        budget = planning_budget(profile.context_window, reply_tokens=_MAX_REPLY_TOKENS,
+                                 fixed_prompt_tokens=fixed, share=share, override=override)
+        log = logger.warning if budget.constrained else logger.debug
+        log("[CyberAgent] context budget %d tokens (%s; window %d from %s, model %s, fixed prompt %d)%s",
+            budget.tokens, budget.reason, profile.context_window, profile.source, profile.model, fixed,
+            ": the model's window leaves little room for context" if budget.constrained else "")
+        return budget
+
+    @staticmethod
+    def _focus_types(caps: list[str]) -> list[str]:
+        from redops.core.capability_registry import CAPABILITY_REGISTRY
+        return [t for c in caps if c in CAPABILITY_REGISTRY for t in CAPABILITY_REGISTRY[c].finding_types]
+
     def _llm_pick_tool(
         self, goal: str, objective: str, done_when: str, context: str,
         target_type: str = "", feedback: str = "",
@@ -609,18 +684,7 @@ class CyberAgent:
             from redops.core.llm_router import RoutingRequest
             from redops.llm.base import CompletionOptions
 
-            tool_list_text, unavailable, valid_names = self._render_tools(target_type)
-            prompt = _TOOL_PROMPT_TEMPLATE.format(
-                goal=goal,
-                objective_description=objective,
-                done_when=done_when,
-                context=context,
-                rules=_RULES,
-                tool_list=tool_list_text,
-                unavailable=unavailable,
-                feedback=feedback or "(none yet: this is your first action)",
-                valid_names=valid_names,
-            )
+            prompt = self._build_prompt(goal, objective, done_when, context, target_type, feedback)
 
             request = RoutingRequest(
                 task_type="rank_capabilities",

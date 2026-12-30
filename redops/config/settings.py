@@ -64,6 +64,14 @@ class Settings(BaseSettings):
     local_reasoning_model: str = "llama3.1:latest"
     cloud_model: str = "liquid/lfm-3-1.7b:free"
     cloud_provider: str = "openrouter"
+    # Context windows by exact model name, for models the built-in table does not know
+    # (REDOPS_MODEL_CONTEXT_WINDOWS='{"my-model": 32768}'). Unknown models are assumed to have 8192.
+    model_context_windows: dict[str, int] = Field(default_factory=dict)
+    # The context length the local server (Ollama) was started with. Its default is 4096 below 24 GiB of VRAM.
+    local_context_tokens: int = 4096
+    # Tokens of findings and history the agent may show the model per call. Unset = a share of the window.
+    context_budget_tokens: int | None = None
+    context_share: float = 0.25
     anthropic_api_key: str | None = Field(default=None, repr=False)
     nvidia_api_key: str | None = Field(default=None, repr=False)
     ollama_api_key: str | None = Field(default=None, repr=False)
