@@ -4,7 +4,7 @@ Used by ``redops workflow validate`` and, later, by the approval screen for a wo
 """
 from __future__ import annotations
 
-from redops.workflows.model import Foreach, Node, Repeat, Step, Workflow
+from redops.workflows.model import Agent, Foreach, Node, Repeat, Step, Workflow
 
 
 def describe(wf: Workflow) -> str:
@@ -25,6 +25,12 @@ def _nodes(nodes: list[Node], depth: int) -> list[str]:
             tool = f" via {n.tool}" if n.tool else ""
             opts = f"  with {n.options}" if n.options else ""
             out.append(f"{pad}- {n.id}: {n.capability}{tool}{opts}{cond}")
+            out += _branch("then", n.then, depth)
+            out += _branch("on failure", n.on_failure, depth)
+        elif isinstance(n, Agent):
+            notes = f", notes: {', '.join(n.knowledge)}" if n.knowledge else ""
+            out.append(f"{pad}- {n.id}: MODEL AGENT for {n.objective!r} using {', '.join(n.capabilities)}"
+                       f" (at most {n.max_iterations} replies, {n.max_tool_calls} runs{notes}){cond}")
             out += _branch("then", n.then, depth)
             out += _branch("on failure", n.on_failure, depth)
         elif isinstance(n, Foreach):

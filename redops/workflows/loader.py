@@ -33,14 +33,17 @@ import yaml
 
 from redops.workflows import expr
 from redops.workflows.model import (
+    AGENT_ITERATIONS_CAP, AGENT_MAX_CAPABILITIES, AGENT_MAX_KNOWLEDGE, AGENT_TEXT_LIMIT, AGENT_TOOL_CALLS_CAP,
     MAX_DEPTH, MAX_FILE_BYTES, MAX_ITEMS_CAP, MAX_NODES, MAX_ROUNDS_CAP, MAX_TOTAL_RUNS,
-    Foreach, Node, Repeat, Step, Workflow, walk,
+    Agent, Foreach, Node, Repeat, Step, Workflow, walk,
 )
 
 _ID = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 _PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)\}")
 _COMMON = {"id", "when", "else"}
 _STEP_KEYS = _COMMON | {"capability", "tool", "with", "then", "on_failure"}
+_AGENT_KEYS = _COMMON | {"agent", "done_when", "capabilities", "knowledge", "max_iterations", "max_tool_calls",
+                         "then", "on_failure"}
 _FOREACH_KEYS = _COMMON | {"foreach", "as", "max_items", "do"}
 _REPEAT_KEYS = _COMMON | {"repeat_until", "max_rounds", "values", "do"}
 _TOP_KEYS = {"id", "info", "steps"}
@@ -109,7 +112,7 @@ class _Loader:
 
     def check_step_refs(self, nodes: list[Node]) -> None:
         """``steps.<id>`` in a condition must name a capability step of this file."""
-        step_ids = {n.id for n in walk(nodes) if isinstance(n, Step)}
+        step_ids = {n.id for n in walk(nodes) if isinstance(n, (Step, Agent))}
         for n in walk(nodes):
             trees = [t for t in (n.when, getattr(n, "until", None)) if t is not None]
             for tree in trees:
@@ -133,11 +136,12 @@ class _Loader:
         self.count += 1
         if self.count > MAX_NODES:
             raise self.fail(where, f"more than {MAX_NODES} steps in one file")
-        kinds = [k for k in ("capability", "foreach", "repeat_until") if k in raw]
+        kinds = [k for k in ("capability", "agent", "foreach", "repeat_until") if k in raw]
         if len(kinds) != 1:
-            raise self.fail(where, "needs exactly one of capability, foreach or repeat_until")
+            raise self.fail(where, "needs exactly one of capability, agent, foreach or repeat_until")
         kind = kinds[0]
-        allowed = {"capability": _STEP_KEYS, "foreach": _FOREACH_KEYS, "repeat_until": _REPEAT_KEYS}[kind]
+        allowed = {"capability": _STEP_KEYS, "agent": _AGENT_KEYS, "foreach": _FOREACH_KEYS,
+                   "repeat_until": _REPEAT_KEYS}[kind]
         extra = set(raw) - allowed
         if extra:
             raise self.fail(where, f"unknown keys {sorted(extra)} for a {kind} entry (allowed: {sorted(allowed)})")
@@ -153,6 +157,8 @@ class _Loader:
         common = dict(id=nid, when=when, when_text=when_text, otherwise=otherwise)
         if kind == "capability":
             return self.step(raw, label, scope, depth, common)
+        if kind == "agent":
+            return self.agent(raw, label, scope, depth, common)
         if kind == "foreach":
             return self.foreach(raw, label, scope, depth, common)
         return self.repeat(raw, label, scope, depth, common)
@@ -193,6 +199,54 @@ class _Loader:
         failure = self.nodes(raw["on_failure"], label + " on_failure", scope, depth + 1) if "on_failure" in raw else []
         # a later node may read what this one produced
         return Step(**common, capability=cap, tool=tool, options=options, then=then, on_failure=failure)
+
+    def agent(self, raw: dict, label: str, scope: frozenset, depth: int, common: dict) -> Agent:
+        """A narrow agent: literal objective text, 1 to 6 capabilities the model may name, optional notes, ceilings."""
+        from redops.core.cyber_agent import _TOOL_LIST
+        from redops.kernel.facts import sanitize_untrusted
+
+        pickable = [t["tool"] for t in _TOOL_LIST]
+        objective = self.text(raw.get("agent"), "agent", label)
+        done_when = self.text(raw["done_when"], "done_when", label) if "done_when" in raw else ""
+        caps = raw.get("capabilities")
+        if not isinstance(caps, list) or not 1 <= len(caps) <= AGENT_MAX_CAPABILITIES \
+                or not all(isinstance(c, str) for c in caps):
+            raise self.fail(label, f"capabilities is required: a list of 1 to {AGENT_MAX_CAPABILITIES} names")
+        for c in caps:
+            if c not in pickable:
+                raise self.fail(label, f"capability {sanitize_untrusted(c, 60)!r} cannot be given to an agent "
+                                       f"(allowed: {', '.join(pickable)})")
+        if len(set(caps)) != len(caps):
+            raise self.fail(label, "capabilities lists a name twice")
+        packs = raw.get("knowledge") or []
+        if not isinstance(packs, list) or len(packs) > AGENT_MAX_KNOWLEDGE \
+                or not all(isinstance(p, str) and _ID.match(p) for p in packs):
+            raise self.fail(label, f"knowledge is a list of at most {AGENT_MAX_KNOWLEDGE} pack names")
+        if packs and self.check_tools:
+            from redops.knowledge import packs as knowledge
+            try:
+                knowledge.select_names(packs)
+            except knowledge.KnowledgeError as exc:
+                raise self.fail(label, str(exc)) from exc
+        iterations = self.ceiling(raw, "max_iterations", AGENT_ITERATIONS_CAP, label)
+        calls = self.ceiling(raw, "max_tool_calls", AGENT_TOOL_CALLS_CAP, label)
+        then = self.nodes(raw["then"], label + " then", scope, depth + 1) if "then" in raw else []
+        failure = self.nodes(raw["on_failure"], label + " on_failure", scope, depth + 1) if "on_failure" in raw else []
+        return Agent(**common, objective=objective, done_when=done_when, capabilities=list(caps),
+                     knowledge=list(packs), max_iterations=iterations, max_tool_calls=calls,
+                     then=then, on_failure=failure)
+
+    def text(self, value: Any, key: str, label: str) -> str:
+        """Literal text for the model's prompt: a plain string, no placeholders, within the length limit."""
+        from redops.kernel.facts import sanitize_untrusted
+
+        if not isinstance(value, str) or not value.strip():
+            raise self.fail(label, f"{key} needs text")
+        if len(value) > AGENT_TEXT_LIMIT:
+            raise self.fail(label, f"{key} is {len(value)} characters; the limit is {AGENT_TEXT_LIMIT}")
+        if _PLACEHOLDER.search(value):
+            raise self.fail(label, f"{key} is literal text: {{placeholders}} are not filled in for an agent")
+        return sanitize_untrusted(value, AGENT_TEXT_LIMIT)
 
     def check_tool(self, label: str, cap: str, tool: Any) -> None:
         if not isinstance(tool, str):
@@ -256,6 +310,8 @@ def _bound(nodes: list[Node]) -> int:
     for n in nodes:
         if isinstance(n, Step):
             total += 1 + _bound(n.then) + _bound(n.on_failure)
+        elif isinstance(n, Agent):
+            total += n.max_tool_calls + _bound(n.then) + _bound(n.on_failure)
         elif isinstance(n, Foreach):
             total += n.max_items * _bound(n.body)
         else:

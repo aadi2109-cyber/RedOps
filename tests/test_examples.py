@@ -23,7 +23,7 @@ def test_every_example_workflow_validates_against_the_real_registries(path):
 
 
 def test_there_are_at_least_three_example_workflows():
-    assert {p.stem for p in WORKFLOWS} >= {"web-recon", "subdomain-to-web", "vuln-triage"}
+    assert {p.stem for p in WORKFLOWS} >= {"web-recon", "subdomain-to-web", "vuln-triage", "sqli-hunt"}
 
 
 def test_the_example_tool_registers_as_a_second_subdomain_tool_that_can_be_pinned():

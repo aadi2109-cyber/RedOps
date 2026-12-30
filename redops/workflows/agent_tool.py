@@ -160,7 +160,9 @@ class WorkflowTool:
         runner = WorkflowRunner(
             self._executor, StoreFindings(self._memory, engagement_id), engagement=engagement,
             target_type=target_type, engagement_id=engagement_id, guard=guard, record=self._audit,
-            is_cancelled=is_cancelled)
+            is_cancelled=is_cancelled,
+            agent_off="an agent step is run only from a workflow the operator starts (redops start --workflow), "
+                      "not from one the model called")
         result = await runner.run(wf)
         ok_steps = result.counts().get("ok", 0)
         if result.stop_reason:

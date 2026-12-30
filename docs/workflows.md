@@ -42,6 +42,41 @@ Two more kinds of entry run other entries repeatedly (three complete examples ar
     do: [{capability: vuln_scan, with: {severity: "{round.value}"}}]
 ```
 
+## Agent steps
+
+Most steps are plain capabilities; where a job needs judgement, an `agent:` step hands one narrow job to the model:
+
+```yaml
+  - id: sqli
+    agent: Find and confirm error-based SQL injection in the login form    # literal text, at most 300 characters
+    done_when: one injection is confirmed, or every parameter has been tried
+    capabilities: [web_param_discovery, web_vuln_scan]    # required: 1 to 6 of the model's tools
+    knowledge: [error-based-sqli]                         # optional: up to 3 knowledge packs, for this job only
+    max_iterations: 6                                     # required, at most 10 model replies
+    max_tool_calls: 10                                    # required, at most 20 capability runs
+    then:     [...]                                       # when the job finished its objective
+    on_failure: [...]                                     # when it did not
+```
+
+It is the ordinary objective loop with a smaller reach, not a second agent runtime:
+
+- The prompt lists only the step's capabilities, shows only the step's knowledge packs (the engagement-wide
+  `--knowledge` packs are not added: the job is focused), and offers no workflows. A reply that names another
+  capability, or a workflow, is refused with the reason, like any unknown tool name.
+- Ceilings come from the step and can only be lower than the usual 20 replies and 40 runs. The file's computed
+  maximum counts `max_tool_calls` for each agent (times the loop ceiling inside a `foreach`), and the runner passes
+  an agent no more runs than the file has left.
+- Everything the agent runs goes through the engine as always: validation of options, scope, OPSEC, gates, audit,
+  `LoopGuard`. The objective text is literal: it is never filled from findings, so target data cannot reach the prompt
+  through a placeholder.
+- It follows the same rules for results: `steps.<id>.ok` is true when the model finished its objective, and `.findings`
+  is how many findings its runs produced. How the job ended is also shown to the objectives that follow.
+- It needs a model. With `--no-llm`, or when no model can be used, the step is recorded as `skipped` with the reason
+  and neither `then` nor `on_failure` runs. The plan warns about this when the LLM is off.
+- Agent steps run only in a workflow the operator starts (`redops start --workflow`). A workflow the model calls
+  as a tool skips them (and says so), so a model cannot start further model runs, and a proposed workflow that
+  contains one shows it in `redops workflow show` before you approve it.
+
 ## Conditions
 
 `when`, `repeat_until` and `foreach` use a small expression language (`redops/workflows/expr.py`). It is parsed

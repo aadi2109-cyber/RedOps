@@ -13,6 +13,7 @@ from redops.core.events import (
     OPERATOR_ABORTED,
     Event,
 )
+import dataclasses
 import logging
 
 from redops.core import host_fanout
@@ -85,11 +86,20 @@ class AgentLoop:
 
         wf = self._workflow
         log = logging.getLogger(__name__)
+        target = getattr(engagement, "target", None) or getattr(engagement, "name", "")
+        goal = getattr(engagement, "goal_description", "")
+        agent = None
+        off = "this run has no model (--no-llm, or no model route), and an agent step needs one"
+        if self._cyber_agent and self._cyber_agent.is_available():
+            async def agent(node, calls):  # noqa: E306 - narrow job: same engine path, lower ceilings
+                return await self._cyber_agent.run_narrow(
+                    dataclasses.replace(node, max_tool_calls=calls), engagement, engagement_id,
+                    target, target_type, goal)
         runner = WorkflowRunner(
             TaskExecutor(self._planner, self._engine, self._memory), StoreFindings(self._memory, engagement_id),
             engagement=engagement, target_type=target_type, engagement_id=engagement_id,
             guard=LoopGuard(max_iterations=wf.max_runs, max_tool_calls=wf.max_runs),
-            record=self._workflow_audit, is_cancelled=lambda: self._aborted)
+            record=self._workflow_audit, is_cancelled=lambda: self._aborted, agent=agent, agent_off=off)
         log.info("[AgentLoop] running workflow %s (at most %d capability runs)", wf.id, wf.max_runs)
         try:
             self.workflow_result = await runner.run(wf)

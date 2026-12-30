@@ -11,6 +11,11 @@ MAX_DEPTH = 6
 MAX_ITEMS_CAP = 50          # foreach max_items
 MAX_ROUNDS_CAP = 10         # repeat_until max_rounds
 MAX_TOTAL_RUNS = 500        # most capability runs one workflow may ever ask for
+AGENT_ITERATIONS_CAP = 10   # agent max_iterations: model replies one narrow agent may use
+AGENT_TOOL_CALLS_CAP = 20   # agent max_tool_calls: capability runs one narrow agent may cause
+AGENT_MAX_CAPABILITIES = 6  # capabilities one narrow agent may be given
+AGENT_MAX_KNOWLEDGE = 3     # knowledge packs one narrow agent may be given
+AGENT_TEXT_LIMIT = 300      # characters of objective and done_when
 
 
 @dataclass
@@ -29,6 +34,19 @@ class Step(Node):
     options: dict = field(default_factory=dict)       # `with:`; may hold {placeholders}
     then: list[Node] = field(default_factory=list)         # when the step produced usable output
     on_failure: list[Node] = field(default_factory=list)   # when it failed or was blocked
+
+
+@dataclass
+class Agent(Node):
+    """One narrow job for the model: an objective, a short tool list, its own notes and hard ceilings."""
+    objective: str = ""                  # literal text, never filled from findings
+    done_when: str = ""
+    capabilities: list[str] = field(default_factory=list)
+    knowledge: list[str] = field(default_factory=list)      # knowledge pack names for this job only
+    max_iterations: int = 0
+    max_tool_calls: int = 0
+    then: list[Node] = field(default_factory=list)         # when the agent finished its objective
+    on_failure: list[Node] = field(default_factory=list)   # when it failed (or could not start a tool)
 
 
 @dataclass
@@ -65,7 +83,7 @@ def walk(nodes: list[Node]):
     for n in nodes:
         yield n
         yield from walk(n.otherwise)
-        if isinstance(n, Step):
+        if isinstance(n, (Step, Agent)):
             yield from walk(n.then)
             yield from walk(n.on_failure)
         elif isinstance(n, (Foreach, Repeat)):

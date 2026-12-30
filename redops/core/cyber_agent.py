@@ -30,7 +30,8 @@ from redops.core.task_contract import LLM_OPTION_KEYS, LoopGuard, TaskContractEr
 from redops.core.budget import BudgetExceeded
 from redops.kernel.facts import sanitize_untrusted
 from redops.llm.base import CompletionOptions, LLMTransportError
-from typing import TYPE_CHECKING
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
 
 from redops.core.context_control import get_override
 from redops.workflows.agent_tool import WorkflowTool
@@ -202,6 +203,10 @@ class CyberAgent:
         self._executor = TaskExecutor(planner, execution_engine, memory_manager)
         self._objective_log: dict[str, list[str]] = {}   # engagement id -> how its finished objectives ended
         self._knowledge_cache: str | None = None
+        self._narrow_knowledge: dict[tuple[str, ...], str] = {}
+        # The narrow job being run (a workflow ``agent:`` step), or None. Set only inside run_narrow, which an
+        # engagement awaits to the end: objectives run one after another, never side by side.
+        self._narrow: Any = None
         self._aborted: set[str] = set()                  # engagement ids the operator aborted
         self._ledger: "Ledger | None" = None
         self._workflows = WorkflowTool(self._executor, memory_manager, settings, audit=self._audit_emit)
@@ -297,6 +302,29 @@ class CyberAgent:
                 f"{desc}: {report.status}" + (f" ({summary})" if summary else ""))
         return report
 
+    async def run_narrow(
+        self, spec, engagement, engagement_id: str, target: str, target_type: str, goal_description: str = "",
+    ) -> ObjectiveReport | None:
+        """Run one narrow job: ``spec`` (a workflow Agent node) gives the objective, the few capabilities the model
+        may name, its own knowledge packs and ceilings. The loop, validation, scope, gates and audit are the same
+        as for any objective. It cannot start workflows (no nesting), and the ceilings can only be lower than the
+        usual ones. Returns None if the model is unavailable."""
+        objective = SimpleNamespace(
+            id=f"agent-{spec.id}", description=spec.objective, done_when=spec.done_when,
+            capabilities=list(spec.capabilities), gate=False, status="ACTIVE", success_criteria=[])
+        self._narrow = spec
+        try:
+            return await self.run_objective(objective, engagement, engagement_id, target, target_type, goal_description)
+        finally:
+            self._narrow = None
+
+    def _limits(self) -> tuple[int, int]:
+        """(model replies, capability runs) one objective may use."""
+        if self._narrow is None:
+            return _MAX_ITERATIONS, _MAX_TOOL_CALLS
+        return (max(1, min(int(self._narrow.max_iterations), _MAX_ITERATIONS)),
+                max(1, min(int(self._narrow.max_tool_calls), _MAX_TOOL_CALLS)))
+
     async def _run_objective(
         self, objective, engagement, engagement_id: str, target: str, target_type: str, goal_description: str,
     ) -> ObjectiveReport | None:
@@ -323,12 +351,13 @@ class CyberAgent:
         successful_runs = 0  # tools that actually ran (success or zero_results)
         budget_stop = False
         last_problem = ""  # why the latest iteration produced no tool run
-        guard = LoopGuard(max_iterations=_MAX_ITERATIONS, max_tool_calls=_MAX_TOOL_CALLS)
+        max_iterations, max_calls = self._limits()
+        guard = LoopGuard(max_iterations=max_iterations, max_tool_calls=max_calls)
         feedback = ""  # outcome of the previous iteration, shown to the model next time
         recent_actions: list[str] = []   # the last few actions with their results, shown as RECENT ACTIONS
         focus_types = self._focus_types(caps)
 
-        for iteration in range(_MAX_ITERATIONS):
+        for iteration in range(max_iterations):
             budget = self._context_budget(
                 goal_description, obj_desc, done_when, target_type, feedback, engagement_id)
             ctx = self._memory.get_planning_context(
@@ -385,6 +414,15 @@ class CyberAgent:
                 logger.info("[CyberAgent] Objective done: %s", report.summary)
                 break
 
+            if self._narrow is not None and ("workflow" in choice or "propose_workflow" in choice):
+                feedback = ("Your previous reply was rejected: workflows are not available to this job. "
+                            f"Valid tool names: {', '.join(self._available_names(target_type))}.")
+                consecutive_failures += 1
+                last_problem = "workflow reply in a narrow job"
+                if consecutive_failures >= _MAX_CONSECUTIVE_FAILURES:
+                    break
+                continue
+
             if "workflow" in choice or "propose_workflow" in choice:
                 outcome = await self._workflows.handle(
                     choice, engagement=engagement, target_type=target_type, engagement_id=engagement_id,
@@ -418,6 +456,8 @@ class CyberAgent:
 
             # Map tool name to a capability the ExecutionEngine can run
             cap_id = self._tool_to_capability(tool_name)
+            if cap_id and self._narrow is not None and cap_id not in self._narrow.capabilities:
+                cap_id = ""          # a narrow job runs only the capabilities its step named
             if not cap_id:
                 feedback = (
                     f"Your previous reply was rejected: {sanitize_untrusted(tool_name, 60)!r} is not a "
@@ -648,7 +688,8 @@ class CyberAgent:
 
     def _tool_catalog(self, target_type: str) -> list[tuple[dict, str]]:
         """Every tool spec with the reason it cannot run now ("" when it can)."""
-        return [(t, self._unavailable_reason(t["tool"], target_type)) for t in _TOOL_LIST]
+        tools = _TOOL_LIST if self._narrow is None else [t for t in _TOOL_LIST if t["tool"] in self._narrow.capabilities]
+        return [(t, self._unavailable_reason(t["tool"], target_type)) for t in tools]
 
     def _available_names(self, target_type: str) -> list[str]:
         return [t["tool"] for t, why in self._tool_catalog(target_type) if not why]
@@ -735,7 +776,7 @@ class CyberAgent:
     ) -> str:
         tool_list_text, unavailable, valid_names = self._render_tools(target_type)
         try:
-            workflows = self._workflows.block()
+            workflows = "" if self._narrow is not None else self._workflows.block()
         except Exception as exc:  # noqa: BLE001 - a bad workflows directory must not stop the agent
             logger.warning("[CyberAgent] workflows not listed: %s", exc)
             workflows = ""
@@ -751,7 +792,7 @@ class CyberAgent:
             unavailable=unavailable,
             feedback=feedback or "(none yet: this is your first action)",
             valid_names=valid_names,
-            knowledge=self._knowledge_text(),
+            knowledge=self._knowledge_text() if self._narrow is None else self._narrow_knowledge_text(),
         )
 
     def _knowledge_text(self) -> str:
@@ -773,6 +814,25 @@ class CyberAgent:
                 logger.warning("[CyberAgent] knowledge packs not used: %s", exc)
                 self._knowledge_cache = ""
         return self._knowledge_cache
+
+    def _narrow_knowledge_text(self) -> str:
+        """The notes a narrow job names (and only those: the job is focused, so the engagement-wide packs are not
+        added). Laid out within the same share of the window as the engagement-wide notes."""
+        names = tuple(self._narrow.knowledge)
+        if not names:
+            return ""
+        if names not in self._narrow_knowledge:
+            try:
+                from redops.knowledge import packs as knowledge
+                profile = self._smallest_window()
+                share = self._setting("context_share", DEFAULT_SHARE, float)
+                budget = min(KNOWLEDGE_MAX_TOKENS, int(profile.context_window * share * KNOWLEDGE_SHARE))
+                rendered = knowledge.render(knowledge.select_names(list(names)), budget)
+                self._narrow_knowledge[names] = rendered.text + "\n" if rendered.text else ""
+            except Exception as exc:  # noqa: BLE001 - notes are optional; the job goes on without them
+                logger.warning("[CyberAgent] knowledge packs not used for a narrow job: %s", exc)
+                self._narrow_knowledge[names] = ""
+        return self._narrow_knowledge[names]
 
     def _setting(self, name: str, default, kind):
         value = getattr(self._settings, name, default)
