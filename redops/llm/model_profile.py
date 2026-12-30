@@ -17,7 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 DEFAULT_WINDOW = 8192
-DEFAULT_LOCAL_WINDOW = 4096          # Ollama's default context length on a GPU with under 24 GiB of VRAM
+DEFAULT_LOCAL_WINDOW = 32768         # what Ollama uses at 24 to 48 GiB of VRAM; sent to the server as num_ctx
 
 # Context window and max output, from https://platform.claude.com/docs/en/models/overview
 # (read 2026-12-29). Matched on the model name's prefix, longest first.

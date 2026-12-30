@@ -9,7 +9,7 @@ import pytest
 from redops.core.llm_router import RoutingDecision
 from redops.kernel.facts import FactStore
 from redops.llm.model_profile import (
-    BUDGET_CEILING, BUDGET_FLOOR, DEFAULT_WINDOW, MIN_BUDGET, planning_budget, profile_for,
+    BUDGET_CEILING, BUDGET_FLOOR, DEFAULT_LOCAL_WINDOW, DEFAULT_WINDOW, MIN_BUDGET, planning_budget, profile_for,
 )
 from redops.llm.tokens import EstimatingCounter, count_tokens, get_token_counter, set_token_counter
 
@@ -45,7 +45,7 @@ def test_unknown_models_are_not_guessed():
 
 def test_local_models_use_the_servers_configured_context():
     assert profile_for("llama3.1:latest", NS(local_context_tokens=16384), local=True).context_window == 16384
-    assert profile_for("llama3.1:latest", None, local=True).context_window == 4096
+    assert profile_for("llama3.1:latest", None, local=True).context_window == DEFAULT_LOCAL_WINDOW
 
 
 def test_operator_override_wins_over_the_table():
@@ -56,7 +56,7 @@ def test_operator_override_wins_over_the_table():
 def test_junk_settings_are_ignored():
     settings = NS(model_context_windows={"m": "huge"}, local_context_tokens=MagicMock())
     assert profile_for("m", settings).context_window == DEFAULT_WINDOW
-    assert profile_for("m", settings, local=True).context_window == 4096
+    assert profile_for("m", settings, local=True).context_window == DEFAULT_LOCAL_WINDOW
 
 
 # ── budget ─────────────────────────────────────────────────────────────────
@@ -216,3 +216,8 @@ def test_objective_outcomes_reach_the_next_objectives_context():
     _run_objective(agent, "scan services")
     earlier = memory.get_planning_context.call_args.kwargs["earlier_objectives"]
     assert first is not None and len(earlier) == 1 and earlier[0].startswith("enumerate hosts: ")
+
+
+def test_the_local_window_default_is_one_number_in_settings_and_profiles():
+    from redops.config.settings import Settings
+    assert Settings().local_context_tokens == DEFAULT_LOCAL_WINDOW == 32768

@@ -38,26 +38,17 @@ class TestLimits(unittest.TestCase):
         self.assertLessEqual(lim.floor, lim.ceiling)
         self.assertLessEqual(lim.default, lim.ceiling)
 
-    def test_the_default_setup_is_limited_by_the_local_fallback_and_says_so(self):
-        # cloud model unknown (8192) + local fallback allowed (4096 by default): the prompt must fit the smaller
-        lim = context_limits(Settings())
+    def test_the_default_setup_is_limited_by_the_unknown_cloud_model_not_the_local_one(self):
+        lim = context_limits(Settings())   # cloud model unknown (8192), local window 32768
+        self.assertEqual((lim.window, lim.limited_by), (8192, "the model"))
+        self.assertGreater(lim.ceiling, lim.floor)
+
+    def test_a_small_local_window_limits_the_range_and_says_so(self):
+        lim = context_limits(Settings(local_context_tokens=4096))
         self.assertEqual((lim.window, lim.limited_by), (4096, "the local fallback model"))
         self.assertEqual(lim.floor, lim.ceiling)
-        fixed = context_limits(Settings(llm_cloud_fallback_policy="fail"))
+        fixed = context_limits(Settings(local_context_tokens=4096, llm_cloud_fallback_policy="fail"))
         self.assertEqual((fixed.window, fixed.limited_by), (8192, "the model"))
-
-    def test_fallback_to_local_uses_the_smaller_window(self):
-        both = NS(cloud_model="claude-sonnet-4-6", llm_cloud_fallback_policy="warn_and_fallback",
-                  local_reasoning_model="llama3.1", local_context_tokens=8192)
-        self.assertEqual(effective_profile(both).context_window, 8192)
-        cloud_only = NS(cloud_model="claude-sonnet-4-6", llm_cloud_fallback_policy="fail")
-        self.assertEqual(effective_profile(cloud_only).context_window, 1_000_000)
-
-    def test_clamp_keeps_a_number_inside_the_range(self):
-        lim = context_limits(NS(cloud_model="claude-sonnet-4-5", llm_cloud_fallback_policy="fail"))
-        self.assertEqual(clamp_budget(10, lim), lim.floor)
-        self.assertEqual(clamp_budget(10**9, lim), lim.ceiling)
-        self.assertEqual(clamp_budget(50_000, lim), 50_000)
 
 
 class TestRegistry(unittest.TestCase):

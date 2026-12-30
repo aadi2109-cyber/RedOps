@@ -164,3 +164,35 @@ class TestCyberAgentLocalFallback(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestOllamaContextLength(unittest.TestCase):
+    """The local server is asked for the context length the prompt was sized for."""
+
+    @staticmethod
+    def _body(provider):
+        resp = MagicMock()
+        resp.read.return_value = json.dumps({"response": "ok"}).encode()
+        cm = MagicMock()
+        cm.__enter__.return_value = resp
+        cm.__exit__.return_value = False
+        with patch("redops.llm.ollama_provider.urlopen", return_value=cm) as up:
+            provider.complete("hi", "m", OPTS)
+        return json.loads(up.call_args.args[0].data)
+
+    def test_num_ctx_is_sent_when_configured(self):
+        self.assertEqual(self._body(OllamaProvider(num_ctx=32768))["options"], {"num_ctx": 32768})
+
+    def test_nothing_is_added_when_not_configured_or_not_a_number(self):
+        for value in (None, 0, -1, "big", True):
+            self.assertNotIn("options", self._body(OllamaProvider(num_ctx=value)))
+
+    def test_router_sizes_the_local_server_but_not_ollama_cloud(self):
+        from redops.core.llm_router import LLMRouter
+        settings = SimpleNamespace(local_context_tokens=32768, cloud_provider="ollama", ollama_api_key="k")
+        router = LLMRouter.__new__(LLMRouter)
+        router.settings = settings
+        local, _ = router._build_provider("LOCAL")
+        cloud, _ = router._build_provider("CLOUD")
+        self.assertEqual(local._num_ctx, 32768)
+        self.assertIsNone(cloud._num_ctx)
