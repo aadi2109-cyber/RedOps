@@ -40,6 +40,9 @@ app.add_typer(workflow_app, name="workflow")
 tools_app = typer.Typer(help="External tool binaries: install the pinned releases and check what is present",
                         rich_markup_mode=None, add_completion=False)
 app.add_typer(tools_app, name="tools")
+knowledge_app = typer.Typer(help="Knowledge packs: notes the model is given for one job",
+                            rich_markup_mode=None, add_completion=False)
+app.add_typer(knowledge_app, name="knowledge")
 
 
 def log_line(level: str, message: str) -> None:
@@ -223,6 +226,23 @@ def _apply_context_budget(tokens: int | None) -> None:
     _gs.cache_clear()
 
 
+def _apply_knowledge(names: list[str] | None) -> None:
+    """`--knowledge NAME` (repeatable) is REDOPS_KNOWLEDGE_PACKS=a,b for this process. Unknown or unusable packs end
+    the command: the model must not run without notes the operator asked for."""
+    if not names:
+        return
+    import os
+    from redops.config import get_settings as _gs
+    from redops.knowledge.packs import KnowledgeError, discover, parse_names, selected
+    os.environ["REDOPS_KNOWLEDGE_PACKS"] = ",".join(parse_names(",".join(names)))
+    _gs.cache_clear()
+    try:
+        selected(_gs(), discover())
+    except KnowledgeError as exc:
+        log_line("FAIL", str(exc))
+        raise typer.Exit(code=2) from exc
+
+
 def _load_workflow(path: Path | None):
     """The workflow file given with --workflow, validated, or None. A bad file ends the command (exit 2)."""
     if path is None:
@@ -258,10 +278,12 @@ def plan(
     no_llm: bool = typer.Option(False, "--no-llm", help="Plan for a run that calls no model"),
     context_budget: int | None = typer.Option(None, "--context-budget", help="Tokens of findings the model may be shown each step (default: automatic from the model's window)"),
     workflow: Path | None = typer.Option(None, "--workflow", exists=True, dir_okay=False, help="Run this workflow file at the start of the engagement (see `redops workflow validate`)"),
+    knowledge: list[str] = typer.Option(None, "--knowledge", help="Give the model the notes of this knowledge pack (repeatable; see `redops knowledge list`)"),
 ) -> None:
     """Show what an engagement would do, without sending anything. Exit 1 if the target is out of scope."""
     _apply_no_llm(no_llm)
     _apply_context_budget(context_budget)
+    _apply_knowledge(knowledge)
     p = _build_plan(target, scope, runbook, _load_workflow(workflow))
     typer.echo(json.dumps(p.to_dict(), indent=2) if as_json else p.render())
     if not p.target_in_scope:
@@ -279,11 +301,13 @@ def start(
     no_llm: bool = typer.Option(False, "--no-llm", help="Call no model: runbook templates and the default planner order"),
     context_budget: int | None = typer.Option(None, "--context-budget", help="Tokens of findings the model may be shown each step (default: automatic from the model's window)"),
     workflow: Path | None = typer.Option(None, "--workflow", exists=True, dir_okay=False, help="Run this workflow file at the start of the engagement (see `redops workflow validate`)"),
+    knowledge: list[str] = typer.Option(None, "--knowledge", help="Give the model the notes of this knowledge pack (repeatable; see `redops knowledge list`)"),
 ) -> None:
     import sys
 
     _apply_no_llm(no_llm)
     _apply_context_budget(context_budget)
+    _apply_knowledge(knowledge)
 
     from redops.operator_view import EngagementState, verdict
     from redops.preflight import Confirmation, ConfirmationRequired
@@ -544,6 +568,54 @@ def workflow_reject(workflow_id: str = typer.Argument(..., help="Proposal id")) 
         log_line("FAIL", str(exc))
         raise typer.Exit(code=1) from exc
     log_line("OK", f"rejected {workflow_id}")
+
+
+@knowledge_app.command("list")
+def knowledge_list() -> None:
+    """List the packs you can choose with --knowledge, and any folder that could not be loaded."""
+    from redops.knowledge import packs as kp
+
+    catalog = kp.discover()
+    log_line("INFO", f"operator packs directory: {kp.knowledge_dir()}")
+    for pack in catalog.packs.values():
+        info = pack.summary()
+        typer.echo(f"  {pack.name:<28} {pack.source:<9} {info['files']:>3} notes  ~{info['tokens']:,} tokens")
+    if not catalog.packs:
+        typer.echo("  (no packs)")
+    for line in catalog.errors:
+        log_line("FAIL", line)
+
+
+@knowledge_app.command("show")
+def knowledge_show(name: str = typer.Argument(..., help="Pack name")) -> None:
+    """Print a pack exactly as the model would be given it (after cleaning)."""
+    from redops.knowledge import packs as kp
+
+    pack = kp.discover().packs.get(name)
+    if pack is None:
+        log_line("FAIL", f"no usable pack named {name!r}; see `redops knowledge list`")
+        raise typer.Exit(code=1)
+    typer.echo(kp.render([pack], 10 ** 9).text)
+
+
+@knowledge_app.command("import")
+def knowledge_import(
+    name: str = typer.Argument(..., help="Name for the new pack"),
+    files: list[Path] = typer.Argument(..., help="Markdown files to copy into it", exists=True),
+    replace: bool = typer.Option(False, "--replace", help="Overwrite an existing pack of that name"),
+) -> None:
+    """Copy notes into a pack in your own directory: cleaned, split at ## headings to fit, and checked against the
+    pack limits before anything is kept. Nothing is copied into the repository."""
+    from redops.knowledge import packs as kp
+
+    try:
+        pack = kp.import_notes(name, list(files), replace=replace)
+    except kp.KnowledgeError as exc:
+        log_line("FAIL", str(exc))
+        raise typer.Exit(code=1) from exc
+    info = pack.summary()
+    log_line("OK", f"{name}: {info['files']} notes, about {info['tokens']:,} tokens, in {pack.path}")
+    log_line("INFO", f"use it with: redops plan ... --knowledge {name}")
 
 
 @tools_app.command("check")

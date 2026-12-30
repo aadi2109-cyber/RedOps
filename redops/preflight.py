@@ -82,6 +82,7 @@ class PreflightPlan:
     llm_enabled: bool = True
     context: dict = field(default_factory=dict)   # the planning-context budget the model will get
     workflow: dict = field(default_factory=dict)  # a workflow file the operator attached (its hash is in the digest)
+    knowledge: list = field(default_factory=list) # knowledge packs the model will read (their hashes are in the digest)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -133,6 +134,9 @@ class PreflightPlan:
             how = "operator setting" if cx.get("override") else "automatic"
             lines.append(f"  context budget   : {cx['budget_tokens']:,} tokens ({how}; model {cx['model'] or '?'}, "
                          f"window {cx['window']:,} from {cx['window_source']}; allowed {cx['floor']:,} to {cx['ceiling']:,})")
+        for k in self.knowledge:
+            lines.append(f"  knowledge pack   : {k['name']} ({k['source']}; {k['files']} notes, about {k['tokens']:,} tokens, "
+                         f"sha256 {k['sha256'][:16]})")
         a = self.audit
         lines.append(f"  audit ledger     : {a['ledger_path']} (privileged phases fail closed: "
                      f"{', '.join(a['fail_closed_phases'])})")
@@ -285,6 +289,14 @@ def build_preflight(*, target: str, scope_definition, runbook, settings=None,
         context = {**limits.to_dict(), "override": chosen,
                    "budget_tokens": clamp_budget(chosen, limits) if chosen else limits.default}
 
+    knowledge: list[dict] = []
+    if settings is not None and bool(getattr(settings, "llm_enabled", True)):
+        from redops.knowledge.packs import KnowledgeError, selected
+        try:
+            knowledge = [p.summary() for p in selected(settings)]
+        except KnowledgeError as exc:
+            warnings.append(f"{exc}; the model will not be given it")
+
     result = PreflightPlan(
         target=target, target_type=ttype, runbook_id=runbook.id, runbook_name=runbook.name,
         opsec_level=runbook.opsec_level,
@@ -301,6 +313,7 @@ def build_preflight(*, target: str, scope_definition, runbook, settings=None,
         llm_enabled=bool(getattr(settings, "llm_enabled", True)),
         context=context,
         workflow=wf_plan,
+        knowledge=knowledge,
     )
     result.digest = _digest(result)
     return result

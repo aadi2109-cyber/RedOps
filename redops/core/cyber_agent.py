@@ -51,6 +51,8 @@ _MAX_PREREQ_DEPTH = 4
 # A reply is one JSON object, but models often write reasoning first and list many URLs; a
 # 400-token cap cut such replies off mid-JSON, which then failed to parse.
 _MAX_REPLY_TOKENS = DEFAULT_REPLY_TOKENS
+KNOWLEDGE_SHARE = 0.4        # of the planning share of the window (context_share): the most the notes may take
+KNOWLEDGE_MAX_TOKENS = 16000
 _NOT_RECORDED = NOT_RECORDED  # kept for callers that import it from here
 
 _SYSTEM_PROMPT = (
@@ -141,7 +143,7 @@ KNOWN FACTS (current attack surface):
 {context}
 
 {rules}
-AVAILABLE TOOLS:
+{knowledge}AVAILABLE TOOLS:
 {tool_list}
 {unavailable}
 LAST ACTION RESULT:
@@ -199,6 +201,7 @@ class CyberAgent:
         self._settings = settings
         self._executor = TaskExecutor(planner, execution_engine, memory_manager)
         self._objective_log: dict[str, list[str]] = {}   # engagement id -> how its finished objectives ended
+        self._knowledge_cache: str | None = None
         self._aborted: set[str] = set()                  # engagement ids the operator aborted
         self._ledger: "Ledger | None" = None
         self._workflows = WorkflowTool(self._executor, memory_manager, settings, audit=self._audit_emit)
@@ -748,7 +751,28 @@ class CyberAgent:
             unavailable=unavailable,
             feedback=feedback or "(none yet: this is your first action)",
             valid_names=valid_names,
+            knowledge=self._knowledge_text(),
         )
+
+    def _knowledge_text(self) -> str:
+        """The operator's chosen knowledge packs, laid out within their share of the model's window ("" when none
+        are chosen). Read from disk once per agent: the notes cannot change under a running engagement."""
+        if self._knowledge_cache is None:
+            try:
+                from redops.knowledge import packs as knowledge
+                chosen = knowledge.selected(self._settings)
+                profile = self._smallest_window()
+                share = self._setting("context_share", DEFAULT_SHARE, float)
+                budget = min(KNOWLEDGE_MAX_TOKENS, int(profile.context_window * share * KNOWLEDGE_SHARE))
+                rendered = knowledge.render(chosen, budget)
+                if rendered.omitted:
+                    logger.warning("[CyberAgent] knowledge: %d note(s) left out of a %d-token budget: %s",
+                                   len(rendered.omitted), budget, ", ".join(rendered.omitted[:6]))
+                self._knowledge_cache = rendered.text + "\n" if rendered.text else ""
+            except Exception as exc:  # noqa: BLE001 - notes are optional; the run goes on without them
+                logger.warning("[CyberAgent] knowledge packs not used: %s", exc)
+                self._knowledge_cache = ""
+        return self._knowledge_cache
 
     def _setting(self, name: str, default, kind):
         value = getattr(self._settings, name, default)

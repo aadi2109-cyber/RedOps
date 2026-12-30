@@ -63,6 +63,11 @@ cp my-workflow.yaml ~/.redops/workflows/           # the model's way: it can now
 Three examples ship in `redops/workflows/examples/`: `web-recon` (conditions, `else`, `foreach`), `subdomain-to-web`
 (a chain that stops when a step finds nothing) and `vuln-triage` (a capped `repeat_until` and a pinned tool).
 
+## Give the model notes for a job
+
+A knowledge pack is a few markdown notes the model reads for one job, chosen by you with `--knowledge`
+(`docs/knowledge-packs.md`). They are guidance only and cannot change tools, scope or approvals.
+
 ## Where things live
 
 | What | Where | Override |
@@ -73,6 +78,7 @@ Three examples ship in `redops/workflows/examples/`: `web-recon` (conditions, `e
 | Workflow proposals waiting for you | `~/.redops/workflows/proposed/` | |
 | Tool binaries from `redops tools install` | `~/.redops/bin` | `REDOPS_BIN_DIR` |
 | Pinned releases and checksums | `redops/toolchain/tools.lock.json` | |
+| Knowledge packs | `redops/knowledge/library/` and `~/.redops/knowledge/` | `REDOPS_KNOWLEDGE_DIR`, `REDOPS_KNOWLEDGE_PACKS` |
 
 ## What does not change
 
