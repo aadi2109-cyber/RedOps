@@ -38,6 +38,7 @@ include = ["redops*"]
 [tool.setuptools.package-data]
 redops = [
     "prompts/**/*.yaml",
+    "tools/*.yaml",
     "tui/opentui/package.json",
     "tui/opentui/bun.lock",
     "tui/opentui/tsconfig.json",

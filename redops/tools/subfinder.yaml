@@ -1,0 +1,32 @@
+# subfinder: passive subdomain enumeration. One command, one finding per output line.
+schema: 1
+id: subfinder
+capability: subdomain_enum
+description: subfinder - passive subdomain discovery
+binary: subfinder
+version_flag: ["-version"]
+risk: LOW
+timeout_seconds: 90
+input_types: [domain]
+output_schema: subdomain_list
+command:
+  - subfinder
+  - -d
+  - "{target}"
+  - -silent
+  - -o
+  - "{output_file}"
+output:
+  format: lines
+  file: true
+  hash_of: evidence
+  finding:
+    type: subdomain
+    target: "{line:lower}"
+    title: "{line:lower}"
+    description: Subdomain discovered by subfinder
+    severity: info
+    evidence:
+      type: subdomain
+      value: "{line:lower}"
+      confidence: MEDIUM
