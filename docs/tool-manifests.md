@@ -14,6 +14,8 @@ Where manifests are read from:
 Manifests are written by operators, never by the model. A manifest runs a program you chose, so treat it
 like installing that program.
 
+See also `docs/extensibility.md` for how manifests, workflows and the agent fit together.
+
 ## Example (`redops/tools/subfinder.yaml`)
 
 ```yaml
@@ -86,4 +88,4 @@ whole record, or alternatives separated by `|` (first non-empty wins). Filters: 
 
 - `xml` and `regex` output formats, and multi-command chains (`steps:`). Tools that need them stay Python adapters.
 - New capabilities. A manifest implements an existing one.
-- The model choosing a specific tool (pinning exists in the registry, but nothing exposes it yet).
+- Nothing else is missing for pinning: when a capability has several installed tools, the model's prompt lists them and it may add `"use": "<tool id>"` (`docs/extensibility.md`); a workflow step pins with `tool:`. A sample second tool is `redops/tools/examples/assetfinder.yaml`.

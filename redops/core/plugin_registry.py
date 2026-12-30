@@ -106,6 +106,14 @@ class PluginRegistry:
             return adapter_class()
         return None
 
+    def tools_for(self, capability_id: str, opsec_policy: "object | None" = None) -> list[ToolMetadata]:
+        """The installed tools that could run ``capability_id`` at this opsec level, best first (the order
+        ``resolve()`` tries them in). The first one is what runs when nothing is pinned."""
+        opsec_level = getattr(opsec_policy, "level", "NORMAL") if opsec_policy else "NORMAL"
+        entries = sorted(self._registry.get(capability_id, []), key=lambda c: c[1].priority)
+        return [m for _, m in entries
+                if m.installed and not (opsec_level == "SILENT" and m.risk_level not in ("LOW",))]
+
     def list_capabilities(self, installed_only: bool = True) -> list[str]:
         result = []
         for cap_id, entries in self._registry.items():
