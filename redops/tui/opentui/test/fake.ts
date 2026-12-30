@@ -94,6 +94,10 @@ export function findingsInfo(over: Record<string, unknown> = {}) {
   }
 }
 
+export const contextLimits = {
+  model: "claude-sonnet-4-6", window: 1_000_000, window_source: "table", floor: 2000, ceiling: 880_000, default: 32_000,
+}
+
 export function baseBridge(): FakeBridge {
   const b = new FakeBridge()
   b.handlers.engagements = () => [
@@ -101,6 +105,7 @@ export function baseBridge(): FakeBridge {
     { engagement_id: "eng-0", target: "http://127.0.0.1:8080", runbook: "recon-surface", status: "complete", outcome: "", live: false },
   ]
   b.handlers.runbooks = () => [{ id: "full-pentest" }]
+  b.handlers.context_limits = () => contextLimits
   b.handlers.audit = () => auditOk
   b.handlers.findings = () => findingsInfo()
   b.handlers.export = () => ({ dir: "engagements/eng-1", report: "engagements/eng-1/report.md", findings: "engagements/eng-1/findings.json", issues: 2, surface: 1, total: 3 })

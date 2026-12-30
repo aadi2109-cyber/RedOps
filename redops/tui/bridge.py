@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Callable
 from uuid import uuid4
 
+from redops.core.context_control import get_override
 from redops.tui.state import GateQueue, finding_rows, investigation_rows, status_lines, task_rows
 
 PROTOCOL_VERSION = 1
@@ -216,6 +217,7 @@ class Run:
     seq: int = 0
     scope_denials: int = 0
     objectives: dict[str, str] = field(default_factory=dict)   # objective id -> description
+    context_budget: int | None = None  # tokens the operator chose at plan time (None = automatic)
 
 
 class Bridge:
@@ -295,7 +297,33 @@ class Bridge:
                 "denied_domains": sd.denied_domains, "denied_cidr_ranges": sd.denied_cidr_ranges,
                 "enforce_ports": bool(_settings().scope_enforce_ports)}
 
-    def m_plan(self, target: str, scope: str, runbook: str = "full-pentest", goal: str = "") -> dict:
+    def m_context_limits(self) -> dict:
+        """What the planning-context budget may be for the configured model: the form's slider range."""
+        from redops.llm.model_profile import context_limits
+        return context_limits(_settings()).to_dict()
+
+    @staticmethod
+    def _apply_context_budget(tokens: int | None) -> int | None:
+        """Make ``tokens`` the REDOPS_CONTEXT_BUDGET_TOKENS of this process (None = automatic), so the
+        plan the operator sees and the run that recomputes it agree. Returns the clamped value."""
+        import os
+
+        from redops.config import get_settings
+        from redops.llm.model_profile import clamp_budget, context_limits
+
+        if tokens is None:
+            os.environ.pop("REDOPS_CONTEXT_BUDGET_TOKENS", None)
+            get_settings.cache_clear()
+            return None
+        if isinstance(tokens, bool) or not isinstance(tokens, int) or tokens <= 0:
+            raise ValueError("context budget must be a positive number of tokens, or empty for automatic")
+        value = clamp_budget(tokens, context_limits(get_settings()))
+        os.environ["REDOPS_CONTEXT_BUDGET_TOKENS"] = str(value)
+        get_settings.cache_clear()
+        return value
+
+    def m_plan(self, target: str, scope: str, runbook: str = "full-pentest", goal: str = "",
+               context_budget: int | None = None) -> dict:
         """Build the preflight plan for the form values. No traffic is sent."""
         from redops.main import load_scope
         from redops.preflight import build_preflight
@@ -303,9 +331,10 @@ class Bridge:
 
         if not target.strip() or not scope.strip():
             raise ValueError("target and scope file are required")
+        applied = self._apply_context_budget(context_budget)
         settings = _settings()
-        values = {"target": target.strip(), "scope": scope.strip(), "runbook": runbook.strip() or "full-pentest",
-                  "goal": goal.strip()}
+        values: dict[str, Any] = {"target": target.strip(), "scope": scope.strip(), "runbook": runbook.strip() or "full-pentest",
+                  "goal": goal.strip(), "context_budget": applied}
         plan = build_preflight(target=values["target"], scope_definition=load_scope(Path(values["scope"])),
                                runbook=get_runbook(values["runbook"]), settings=settings,
                                enforce_ports=settings.scope_enforce_ports)
@@ -334,13 +363,39 @@ class Bridge:
                 raise ValueError("an engagement is already running")
             del self._plans[digest]   # one confirmation starts one run
             eid = f"eng-{uuid4().hex[:8]}"
-            run = Run(eid, values["target"], values["scope"], values["runbook"], values["goal"])
+            run = Run(eid, values["target"], values["scope"], values["runbook"], values["goal"],
+                      context_budget=values.get("context_budget"))
+            self._apply_context_budget(run.context_budget)   # another plan may have changed it since
             from redops.operator_view import EngagementState
             run.state = EngagementState(eid)
             self.runs[eid] = run
         confirmation = Confirmation(plan.digest, ACTOR) if confirmed else None
         threading.Thread(target=self._run, args=(run, confirmation), name=f"run-{eid}", daemon=True).start()
         return {"engagement_id": eid}
+
+    def m_set_context_budget(self, engagement_id: str, tokens: int) -> dict:
+        """Change the planning-context budget of a running engagement. It applies from the agent's next
+        iteration, only changes how much finding data the model is shown, and is written to the audit
+        ledger with the old and new value."""
+        from redops.core.context_control import get_override, set_override
+        from redops.kernel.ledger import Ledger
+        from redops.llm.model_profile import clamp_budget, context_limits
+
+        run = self.runs.get(engagement_id)
+        if run is None or run.status != "running":
+            raise ValueError("the context budget can be changed while an engagement is running in this session")
+        if isinstance(tokens, bool) or not isinstance(tokens, int) or tokens <= 0:
+            raise ValueError("context budget must be a positive number of tokens")
+        settings = _settings()
+        limits = context_limits(settings)
+        new = clamp_budget(tokens, limits)
+        old = get_override(engagement_id) or run.context_budget
+        set_override(engagement_id, new)
+        Ledger(settings.operator_log_path).emit(
+            "context_budget_changed", engagement_id=engagement_id, actor=ACTOR,
+            old_budget=old, new_budget=new, requested_budget=tokens, floor=limits.floor, ceiling=limits.ceiling)
+        return {"tokens": new, "clamped": new != tokens, "previous": old,
+                "floor": limits.floor, "ceiling": limits.ceiling}
 
     def m_snapshot(self, engagement_id: str) -> dict:
         from redops.preflight import planned_stages
@@ -377,7 +432,8 @@ class Bridge:
                     "runbook_gates": stage_gates,
                     "report": (run.summary.get("report") or "") if run else "",
                     "report_md": (run.summary.get("report_md") or "") if run else "",
-                    "report_error": (run.summary.get("report_error") or "") if run else ""})
+                    "report_error": (run.summary.get("report_error") or "") if run else "",
+                    "context_budget": (get_override(engagement_id) or run.context_budget) if run else None})
         if run is not None and run.state is not None:
             snap = run.state.snapshot()
             out.update({
@@ -524,6 +580,8 @@ class Bridge:
             with self._lock:
                 run.status, run.outcome, run.reasons = "failed", "failed", [f"{type(exc).__name__}: {exc}"]
         run.finished_at = _now()
+        from redops.core.context_control import clear_override
+        clear_override(run.engagement_id)
         self.gates.discard(run.engagement_id)   # nothing is waiting on a gate once the run has returned
         self._orchestrators.pop(run.engagement_id, None)
         self.write({"push": "run_finished", "data": {"engagement_id": run.engagement_id, "status": run.status,

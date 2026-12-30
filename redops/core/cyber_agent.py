@@ -30,7 +30,10 @@ from redops.core.task_contract import LLM_OPTION_KEYS, LoopGuard, TaskContractEr
 from redops.core.budget import BudgetExceeded
 from redops.kernel.facts import sanitize_untrusted
 from redops.llm.base import CompletionOptions, LLMTransportError
-from redops.llm.model_profile import DEFAULT_SHARE, ModelProfile, planning_budget, profile_for
+from redops.core.context_control import get_override
+from redops.llm.model_profile import (
+    DEFAULT_REPLY_TOKENS, DEFAULT_SHARE, ModelProfile, effective_profile, planning_budget,
+)
 from redops.llm.tokens import count_tokens
 
 logger = logging.getLogger(__name__)
@@ -41,7 +44,7 @@ _MAX_CONSECUTIVE_FAILURES = 3
 _MAX_PREREQ_DEPTH = 4
 # A reply is one JSON object, but models often write reasoning first and list many URLs; a
 # 400-token cap cut such replies off mid-JSON, which then failed to parse.
-_MAX_REPLY_TOKENS = 1200
+_MAX_REPLY_TOKENS = DEFAULT_REPLY_TOKENS
 _NOT_RECORDED = NOT_RECORDED  # kept for callers that import it from here
 
 _SYSTEM_PROMPT = (
@@ -297,7 +300,7 @@ class CyberAgent:
 
         for iteration in range(_MAX_ITERATIONS):
             budget = self._context_budget(
-                goal_description, obj_desc, done_when, target_type, feedback)
+                goal_description, obj_desc, done_when, target_type, feedback, engagement_id)
             ctx = self._memory.get_planning_context(
                 max_tokens=budget.tokens, engagement_id=engagement_id, focus_types=focus_types,
                 recent_actions=recent_actions, earlier_objectives=list(self._objective_log.get(engagement_id, ())),
@@ -647,19 +650,15 @@ class CyberAgent:
         return value if isinstance(value, kind) and not isinstance(value, bool) else default
 
     def _smallest_window(self) -> ModelProfile:
-        """The window the prompt must fit: the cloud model's, or the local fallback's when the
-        run may fall back to it (a prompt built for the larger one would not fit the smaller)."""
-        cloud = profile_for(self._setting("cloud_model", "", str), self._settings)
-        if self._setting("llm_cloud_fallback_policy", "warn_and_fallback", str) != "warn_and_fallback":
-            return cloud
-        local = profile_for(self._setting("local_reasoning_model", "", str), self._settings, local=True)
-        return min(cloud, local, key=lambda p: p.context_window)
+        return effective_profile(self._settings)
 
-    def _context_budget(self, goal: str, objective: str, done_when: str, target_type: str, feedback: str):
+    def _context_budget(self, goal: str, objective: str, done_when: str, target_type: str, feedback: str,
+                        engagement_id: str = ""):
         """Tokens the planning context may use in this iteration's prompt."""
         profile = self._smallest_window()
         fixed = count_tokens(self._build_prompt(goal, objective, done_when, "", target_type, feedback))
-        override = self._setting("context_budget_tokens", None, int)
+        # a change made while the run is going (TUI) wins over the setting, from the next iteration
+        override = get_override(engagement_id) or self._setting("context_budget_tokens", None, int)
         share = self._setting("context_share", DEFAULT_SHARE, float)
         budget = planning_budget(profile.context_window, reply_tokens=_MAX_REPLY_TOKENS,
                                  fixed_prompt_tokens=fixed, share=share, override=override)

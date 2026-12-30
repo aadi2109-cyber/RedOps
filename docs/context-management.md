@@ -50,6 +50,28 @@ Settings (env prefix `REDOPS_`): `MODEL_CONTEXT_WINDOWS` (JSON object), `LOCAL_C
 When the window leaves less than 2000 tokens for context the agent logs a warning with the numbers: raise
 `LOCAL_CONTEXT_TOKENS` (and start the server with that context length) or use a larger model.
 
+## Choosing the budget yourself
+
+The automatic budget is a default, not a limit you cannot move. Three ways to set it, all inside the range the
+model's window allows (lowest 2000 tokens, highest = window − reply − fixed prompt − 10%; a window too small for 2000
+makes that one value the only choice):
+
+- **TUI, new engagement form:** the *Context size* box takes `24000`, `24k` or nothing (automatic). `↑`/`↓` slide
+  it by 5% of the range and the line under it shows the bar, the tokens and the share of the window. The plan you
+  confirm shows `context budget`, and the plan digest covers it, so the run uses exactly what you confirmed.
+- **TUI, cockpit:** `b` opens the same box for the running engagement. A new number applies from the agent's
+  next iteration (the context is rebuilt every iteration) and is written to the audit ledger as
+  `context_budget_changed` with the old and new values. It stays in force until the run ends.
+- **CLI / environment:** `redops plan|start --context-budget N` or `REDOPS_CONTEXT_BUDGET_TOKENS=N`.
+
+The budget only changes how much finding data the model is shown. It cannot change scope, approvals or limits.
+A number above the window is lowered to the highest the window allows, and the TUI says so.
+
+**Check the range you get.** When a run may fall back to a local model, the smaller window sets the range. With the
+defaults (unknown cloud model, local fallback on, `local_context_tokens` 4096) that leaves about 990 tokens, and the
+form says "range fixed by the local fallback model". Raise `REDOPS_LOCAL_CONTEXT_TOKENS` (and start the local server
+with that context length) or set `REDOPS_LLM_CLOUD_FALLBACK_POLICY=fail` to use the cloud model's window.
+
 ## Token counting
 
 `redops/llm/tokens.py`. The default counter estimates 3 characters per token, which errs high. A real tokenizer can be
@@ -59,4 +81,4 @@ installed with `set_token_counter(...)` and every caller follows. No package is 
 
 - Ollama calls still do not send a context size, so the server's own default applies. The budget assumes it matches `LOCAL_CONTEXT_TOKENS`.
 - Rollups name types and counts only, with no status breakdown.
-- The budget is not yet in the TUI or the audit ledger (the log line only).
+- A run started from the TUI changes the process-wide `REDOPS_CONTEXT_BUDGET_TOKENS` (the TUI runs one engagement at a time), so a plan built in the TUI replaces a value set in the environment.

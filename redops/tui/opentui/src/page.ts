@@ -12,7 +12,7 @@ export interface Ctx {
   navigate(id: PageId): void
   notify(text: string, level?: "info" | "warn" | "error"): void
   /** Build the plan for the form values and show the confirmation modal. */
-  openPlan(values: { target: string; scope: string; runbook: string; goal: string }): Promise<void>
+  openPlan(values: { target: string; scope: string; runbook: string; goal: string; context_budget?: number | null }): Promise<void>
   select(engagementId: string): void
 }
 

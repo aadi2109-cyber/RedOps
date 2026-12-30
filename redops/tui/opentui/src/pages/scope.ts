@@ -3,6 +3,7 @@ import type { KeyEvent } from "@opentui/core"
 import { Page } from "../page"
 import { C } from "../theme"
 import { bolded, dim, plain, styled, tableLines, type Column, type Line } from "../view"
+import { budgetSummary, clampBudget, parseBudget, stepBudget, type ContextLimits } from "../context"
 
 interface EngagementRow {
   engagement_id: string
@@ -13,7 +14,7 @@ interface EngagementRow {
   live: boolean
 }
 
-const FIELDS = ["target", "scope", "runbook", "goal"] as const
+const FIELDS = ["target", "scope", "runbook", "goal", "context"] as const
 type Field = (typeof FIELDS)[number]
 
 function statusColor(r: EngagementRow): string {
@@ -37,6 +38,8 @@ export class ScopePage extends Page {
   inputs = {} as Record<Field, InputRenderable>
   private focusedField: Field | null = null
   private runbooks: string[] = []
+  private limits: ContextLimits | null = null
+  private contextLine: TextRenderable
 
   constructor(ctx: ConstructorParameters<typeof Page>[0]) {
     super(ctx)
@@ -47,12 +50,13 @@ export class ScopePage extends Page {
     this.detail = this.text([], { height: 1 })
     top.add(this.detail)
 
-    const form = this.panel("NEW ENGAGEMENT · LAUNCH (n)", { height: 10, paddingX: 1 })
+    const form = this.panel("NEW ENGAGEMENT · LAUNCH (n)", { height: 14, paddingX: 1 })
     const placeholders: Record<Field, string> = {
       target: "http://localhost:32768",
       scope: "dvwa_scope.yaml",
       runbook: "full-pentest",
       goal: "optional goal",
+      context: "automatic (type tokens such as 24000 or 24k, up/down to slide)",
     }
     for (const f of FIELDS) {
       const input = new InputRenderable(this.ctx.renderer, {
@@ -65,9 +69,13 @@ export class ScopePage extends Page {
       })
       input.on("enter", () => void this.submitField(f))
       this.inputs[f] = input
-      form.add(this.text([[dim(f.toUpperCase())]], { height: 1 }))
+      form.add(this.text([[dim(f === "context" ? "CONTEXT SIZE (tokens of findings the model sees each step)" : f.toUpperCase())]], { height: 1 }))
       form.add(input)
     }
+    this.contextLine = this.text([], { height: 1 })
+    form.add(this.contextLine)
+    this.inputs.context.on("input", () => this.drawContext())
+    this.drawContext()
     this.preview = this.text()
     const previewPanel = this.panel("SCOPE FILE · PARSED", { height: 8, paddingX: 1 })
     previewPanel.add(this.preview)
@@ -82,11 +90,30 @@ export class ScopePage extends Page {
     try {
       this.rows = await this.ctx.bridge.call<EngagementRow[]>("engagements")
       if (!this.runbooks.length) this.runbooks = (await this.ctx.bridge.call<any[]>("runbooks")).map((r) => r.id)
+      if (!this.limits) {
+        this.limits = await this.ctx.bridge.call<ContextLimits>("context_limits")
+        this.drawContext()
+      }
     } catch (e) {
       this.ctx.notify(`Cannot load engagements: ${(e as Error).message}`, "error")
     }
     this.selected = Math.min(this.selected, Math.max(0, this.rows.length - 1))
     this.draw()
+  }
+
+  private drawContext() {
+    this.contextLine.content = styled([[dim(budgetSummary(this.inputs.context.value, this.limits))]])
+  }
+
+  /** The slider: up/down moves the budget one step and writes it into the textbox. */
+  private slide(dir: 1 | -1) {
+    if (!this.limits) return
+    let current: number | null = null
+    try {
+      current = parseBudget(this.inputs.context.value)
+    } catch {}
+    this.inputs.context.value = String(stepBudget(current, dir, this.limits))
+    this.drawContext()
   }
 
   private draw() {
@@ -135,6 +162,10 @@ export class ScopePage extends Page {
       this.focusField(null)
       return true
     }
+    if (this.focusedField === "context" && (k.name === "up" || k.name === "down")) {
+      this.slide(k.name === "up" ? 1 : -1)
+      return true
+    }
     if (k.name === "tab" && this.focusedField) {
       const i = FIELDS.indexOf(this.focusedField)
       this.focusField(FIELDS[(i + (k.shift ? FIELDS.length - 1 : 1)) % FIELDS.length])
@@ -146,7 +177,7 @@ export class ScopePage extends Page {
   /** Enter in a field: validate the scope file on the scope field, build the plan on the last. */
   private async submitField(f: Field) {
     if (f === "scope") await this.previewScope()
-    if (f !== "goal") {
+    if (f !== "context") {
       this.focusField(FIELDS[FIELDS.indexOf(f) + 1])
       return
     }
@@ -181,8 +212,18 @@ export class ScopePage extends Page {
       this.ctx.notify("Target and scope file are required", "error")
       return
     }
+    let context_budget: number | null
+    try {
+      context_budget = parseBudget(v.context)
+    } catch (e) {
+      this.ctx.notify((e as Error).message, "error")
+      return
+    }
+    if (context_budget !== null && this.limits) context_budget = clampBudget(context_budget, this.limits)
     this.focusField(null)
-    await this.ctx.openPlan({ target: v.target, scope: v.scope, runbook: v.runbook || "full-pentest", goal: v.goal })
+    await this.ctx.openPlan({
+      target: v.target, scope: v.scope, runbook: v.runbook || "full-pentest", goal: v.goal, context_budget,
+    })
   }
 
   onKey(k: KeyEvent): boolean {
@@ -221,7 +262,7 @@ export class ScopePage extends Page {
 
   keys(): Array<[string, string]> {
     return this.capturing()
-      ? [["tab", "next field"], ["enter", "next / plan"], ["esc", "leave form"]]
+      ? [["tab", "next field"], ["↑↓", "slide context size"], ["enter", "next / plan"], ["esc", "leave form"]]
       : [["↑↓", "move"], ["enter", "open"], ["n", "new run"], ["p", "plan form"], ["v", "validate scope"], ["r", "reload"]]
   }
 }
