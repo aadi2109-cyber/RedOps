@@ -34,6 +34,9 @@ except ImportError:
     from runbooks.library import RUNBOOKS
 
 app = typer.Typer(help="RedOps Agent CLI v0.3", rich_markup_mode=None, add_completion=False)
+workflow_app = typer.Typer(help="Workflow files: chains of capabilities with conditions and loops",
+                           rich_markup_mode=None, add_completion=False)
+app.add_typer(workflow_app, name="workflow")
 
 
 def log_line(level: str, message: str) -> None:
@@ -399,6 +402,24 @@ def db_restore(
     log_line("OK", f"restored {store} to {info['restored_to']} (schema v{info['schema_version']})")
     if info["kept_previous"]:
         log_line("INFO", f"previous database kept at {info['kept_previous']}")
+
+
+@workflow_app.command("validate")
+def workflow_validate(
+    path: Path = typer.Argument(..., exists=True, dir_okay=False, help="Workflow YAML file"),
+    no_tool_check: bool = typer.Option(False, "--no-tool-check", help="Do not check pinned tool ids against the registry"),
+) -> None:
+    """Check a workflow file and show what it can run. Runs nothing. Exit code 1 if the file is invalid."""
+    from redops.workflows.describe import describe
+    from redops.workflows.loader import WorkflowError, load_file
+
+    try:
+        wf = load_file(path, check_tools=not no_tool_check)
+    except WorkflowError as exc:
+        log_line("FAIL", str(exc))
+        raise typer.Exit(code=1) from exc
+    typer.echo(describe(wf))
+    log_line("OK", f"{wf.id}: valid, at most {wf.max_runs} capability runs")
 
 
 @app.command()
