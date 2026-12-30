@@ -80,6 +80,7 @@ class PreflightPlan:
     warnings: list[str]
     digest: str = ""
     llm_enabled: bool = True
+    context: dict = field(default_factory=dict)   # the planning-context budget the model will get
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -118,6 +119,11 @@ class PreflightPlan:
         else:
             lines.append("  LLM              : OFF - no model is called; goal text is ignored, runbook templates "
                          "and the default planner order are used")
+        if self.llm_enabled and self.context:
+            cx = self.context
+            how = "operator setting" if cx.get("override") else "automatic"
+            lines.append(f"  context budget   : {cx['budget_tokens']:,} tokens ({how}; model {cx['model'] or '?'}, "
+                         f"window {cx['window']:,} from {cx['window_source']}; allowed {cx['floor']:,} to {cx['ceiling']:,})")
         a = self.audit
         lines.append(f"  audit ledger     : {a['ledger_path']} (privileged phases fail closed: "
                      f"{', '.join(a['fail_closed_phases'])})")
@@ -241,6 +247,15 @@ def build_preflight(*, target: str, scope_definition, runbook, settings=None,
         budget = {"warn_at_usd": pol.warn_at_usd, "halt_at_usd": pol.halt_at_usd}
         ledger_path = str(getattr(settings, "operator_log_path", ledger_path))
 
+    context: dict = {}
+    if settings is not None and bool(getattr(settings, "llm_enabled", True)):
+        from redops.llm.model_profile import clamp_budget, context_limits
+        limits = context_limits(settings)
+        chosen = getattr(settings, "context_budget_tokens", None)
+        chosen = chosen if isinstance(chosen, int) and not isinstance(chosen, bool) and chosen > 0 else None
+        context = {**limits.to_dict(), "override": chosen,
+                   "budget_tokens": clamp_budget(chosen, limits) if chosen else limits.default}
+
     result = PreflightPlan(
         target=target, target_type=ttype, runbook_id=runbook.id, runbook_name=runbook.name,
         opsec_level=runbook.opsec_level,
@@ -255,6 +270,7 @@ def build_preflight(*, target: str, scope_definition, runbook, settings=None,
         audit={"ledger_path": ledger_path, "fail_closed_phases": sorted(GATED_PHASES | set(runbook.gates or []))},
         warnings=warnings,
         llm_enabled=bool(getattr(settings, "llm_enabled", True)),
+        context=context,
     )
     result.digest = _digest(result)
     return result

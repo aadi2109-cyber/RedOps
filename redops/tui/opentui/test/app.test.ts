@@ -69,8 +69,11 @@ test("new run: the plan is shown, Esc starts nothing, y confirms exactly that pl
   await key("return") // validates the scope and moves on to runbook
   expect(b.called("scope_preview").length).toBeGreaterThan(0)
   await key("return") // runbook -> goal
-  await key("return") // goal -> plan
-  expect(b.called("plan")[0].params).toEqual({ target: "http://app.test", scope: "scope.yaml", runbook: "full-pentest", goal: "" })
+  await key("return") // goal -> context size
+  await key("return") // context size -> plan
+  expect(b.called("plan")[0].params).toEqual({
+    target: "http://app.test", scope: "scope.yaml", runbook: "full-pentest", goal: "", context_budget: null,
+  })
   let f = await frame()
   expect(f).toContain("nothing has been sent yet")
   expect(f).toContain("Explicit confirmation required")
@@ -321,4 +324,81 @@ test("Findings page: a bridge error is shown, not swallowed", async () => {
   await key("5")
   await key("e")
   expect(await frame()).toContain("Export failed: disk full")
+})
+
+async function toContextField(key: (n: string) => Promise<void>, type: (t: string) => Promise<void>) {
+  await key("n")
+  await type("http://app.test")
+  await key("tab")
+  await type("scope.yaml")
+  await key("tab")
+  await key("tab")
+  await key("tab") // runbook, goal, context size
+}
+
+test("context size: the textbox accepts 24k, the line shows the share of the window, and the plan gets the number", async () => {
+  const b = baseBridge()
+  b.handlers.plan = () => planInfo()
+  const { frame, key, type } = await boot(b)
+  await toContextField(key, type)
+  await type("24k")
+  const f = await frame()
+  expect(f).toContain("24k of 880k max")
+  expect(f).toContain("2% of the 1000k window")
+  expect(f).toContain("set by you")
+  await key("return")
+  expect(b.called("plan")[0].params.context_budget).toBe(24000)
+})
+
+test("context size: up and down slide the value inside the model's limits", async () => {
+  const b = baseBridge()
+  const { frame, key, type } = await boot(b)
+  await toContextField(key, type)
+  await key("up") // one step is 5% of the range (43,900), from the automatic 32,000
+  let f = await frame()
+  expect(f).toContain("76k of 880k max")
+  for (let i = 0; i < 40; i++) await key("up")
+  f = await frame()
+  expect(f).toContain("880k of 880k max")
+  for (let i = 0; i < 60; i++) await key("down")
+  f = await frame()
+  expect(f).toContain("2,000 of 880k max")
+})
+
+test("context size: a number above the window is clamped to the largest the model allows", async () => {
+  const b = baseBridge()
+  b.handlers.plan = () => planInfo()
+  const { frame, key, type } = await boot(b)
+  await toContextField(key, type)
+  await type("5000k")
+  expect(await frame()).toContain("clamped from 5000k")
+  await key("return")
+  expect(b.called("plan")[0].params.context_budget).toBe(880000)
+})
+
+test("context size: text that is not a number is refused before any plan is built", async () => {
+  const b = baseBridge()
+  b.handlers.plan = () => planInfo()
+  const { frame, key, type } = await boot(b)
+  await toContextField(key, type)
+  await type("lots")
+  expect(await frame()).toContain("is not a number of tokens")
+  await key("return")
+  expect(b.called("plan")).toHaveLength(0)
+})
+
+test("cockpit: b changes the context size of the running engagement", async () => {
+  const b = baseBridge()
+  b.handlers.set_context_budget = (p: any) => ({ tokens: p.tokens, clamped: false, previous: null, floor: 2000, ceiling: 880000 })
+  const { app, frame, key } = await boot(b)
+  await key("return")
+  expect(app.current).toBe("cockpit")
+  expect(await frame()).toContain("Context: auto")
+  await key("b")
+  await key("up") // 32k -> one step up
+  await key("return")
+  const call = b.called("set_context_budget")[0]
+  expect(call.params.engagement_id).toBe("eng-1")
+  expect(call.params.tokens).toBe(75900)
+  expect(await frame()).toContain("applied from the next step")
 })

@@ -38,8 +38,7 @@ budget    = min(available, clamp(25% of the window, 2000, 32000))
 
 The window comes from, in order: `model_context_windows` (setting, exact model name), a built-in table of models whose
 window was read from the provider's documentation (the Claude models in `AnthropicProvider`), the
-`local_context_tokens` setting for a local Ollama model (default 4096, Ollama's default on a GPU with under
-24 GiB of VRAM), and finally 8192. Models that are not in the table are not guessed.
+`local_context_tokens` setting for a local Ollama model (default 32768, what Ollama itself uses at 24 to 48 GiB of VRAM), and finally 8192. Models that are not in the table are not guessed.
 
 When the run may fall back to the local model (`llm_cloud_fallback_policy=warn_and_fallback`), the smaller of the
 cloud and local windows is used, because a prompt built for the larger one would not fit the smaller.
@@ -50,6 +49,37 @@ Settings (env prefix `REDOPS_`): `MODEL_CONTEXT_WINDOWS` (JSON object), `LOCAL_C
 When the window leaves less than 2000 tokens for context the agent logs a warning with the numbers: raise
 `LOCAL_CONTEXT_TOKENS` (and start the server with that context length) or use a larger model.
 
+## Choosing the budget yourself
+
+The automatic budget is a default, not a limit you cannot move. Three ways to set it, all inside the range the
+model's window allows (lowest 2000 tokens, highest = window − reply − fixed prompt − 10%; a window too small for 2000
+makes that one value the only choice):
+
+- **TUI, new engagement form:** the *Context size* box takes `24000`, `24k` or nothing (automatic). `↑`/`↓` slide
+  it by 5% of the range and the line under it shows the bar, the tokens and the share of the window. The plan you
+  confirm shows `context budget`, and the plan digest covers it, so the run uses exactly what you confirmed.
+- **TUI, cockpit:** `b` opens the same box for the running engagement. A new number applies from the agent's
+  next iteration (the context is rebuilt every iteration) and is written to the audit ledger as
+  `context_budget_changed` with the old and new values. It stays in force until the run ends.
+- **CLI / environment:** `redops plan|start --context-budget N` or `REDOPS_CONTEXT_BUDGET_TOKENS=N`.
+
+The budget only changes how much finding data the model is shown. It cannot change scope, approvals or limits.
+A number above the window is lowered to the highest the window allows, and the TUI says so.
+
+**Check the range you get.** When a run may fall back to a local model, the smaller of the two windows sets the range.
+With the defaults (cloud model not in the built-in table = 8192, local window 32768) the cloud model's 8192 sets it; name
+your model in `REDOPS_MODEL_CONTEXT_WINDOWS` to widen it. If your GPU has under 24 GiB of VRAM, lower
+`REDOPS_LOCAL_CONTEXT_TOKENS` (the larger context needs more memory), and the form then says "range fixed by the local
+fallback model". `REDOPS_LLM_CLOUD_FALLBACK_POLICY=fail` ignores the local window.
+
+## The local server's context length
+
+Calls to a local Ollama server now ask for `LOCAL_CONTEXT_TOKENS` on every request (`options.num_ctx`, which the
+[Ollama API](https://docs.ollama.com/api/generate) lists as "Context length size (number of tokens)"), so the prompt is
+sized for the window the server actually uses instead of its own default (4096 below 24 GiB of VRAM), which would cut a
+longer prompt silently. Ollama cloud is not sent a value. A larger context uses more memory and the model reloads when the
+value changes.
+
 ## Token counting
 
 `redops/llm/tokens.py`. The default counter estimates 3 characters per token, which errs high. A real tokenizer can be
@@ -57,6 +87,5 @@ installed with `set_token_counter(...)` and every caller follows. No package is 
 
 ## Not done yet
 
-- Ollama calls still do not send a context size, so the server's own default applies. The budget assumes it matches `LOCAL_CONTEXT_TOKENS`.
 - Rollups name types and counts only, with no status breakdown.
-- The budget is not yet in the TUI or the audit ledger (the log line only).
+- A run started from the TUI changes the process-wide `REDOPS_CONTEXT_BUDGET_TOKENS` (the TUI runs one engagement at a time), so a plan built in the TUI replaces a value set in the environment.

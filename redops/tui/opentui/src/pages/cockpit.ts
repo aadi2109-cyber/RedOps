@@ -7,6 +7,7 @@ import {
   tableLines, QUESTION_KEYS, type Column, type Line, type Snapshot,
 } from "../view"
 import { fg } from "@opentui/core"
+import { clampBudget, fmtTokens, parseBudget, stepBudget, type ContextLimits } from "../context"
 
 export class CockpitPage extends Page {
   readonly id = "cockpit" as const
@@ -24,6 +25,9 @@ export class CockpitPage extends Page {
   private steering = false
   /** True while the input holds a HAR path for the pending question, not a steer directive. */
   private harEntry = false
+  /** True while the input holds the new context size (tokens), changed with up/down or typed. */
+  private budgetEntry = false
+  private limits: ContextLimits | null = null
 
   constructor(ctx: ConstructorParameters<typeof Page>[0]) {
     super(ctx)
@@ -50,7 +54,7 @@ export class CockpitPage extends Page {
       backgroundColor: C.bgLowest,
       focusedBackgroundColor: C.selected,
     })
-    this.steer.on("enter", () => void (this.harEntry ? this.sendHar() : this.sendSteer()))
+    this.steer.on("enter", () => void (this.harEntry ? this.sendHar() : this.budgetEntry ? this.sendBudget() : this.sendSteer()))
     gateBox.add(this.steer)
     mid.add(chainBox)
     mid.add(gateBox)
@@ -84,6 +88,11 @@ export class CockpitPage extends Page {
         ev = await this.ctx.bridge.call("stream", { engagement_id: id, limit: 8 })
       } catch {}
       this.recent = ev?.events ?? []
+      if (!this.limits) {
+        try {
+          this.limits = await this.ctx.bridge.call<ContextLimits>("context_limits")
+        } catch {}
+      }
     } catch (e) {
       this.ctx.notify(`Snapshot failed: ${(e as Error).message}`, "error")
     }
@@ -102,7 +111,8 @@ export class CockpitPage extends Page {
       return
     }
     this.head.content = styled([
-      [bolded("Operator Cockpit"), dim(` › ${s.target} · ${s.engagement_id}`), s.goal ? dim(` · Goal: ${clip(s.goal, 60)}`) : plain("")],
+      [bolded("Operator Cockpit"), dim(` › ${s.target} · ${s.engagement_id}`), s.goal ? dim(` · Goal: ${clip(s.goal, 60)}`) : plain(""),
+       dim(` · Context: ${s.context_budget ? fmtTokens(s.context_budget) : "auto"}`)],
     ])
     const bannerLines: Line[] = banners(s).map((b) => [bolded(b.text, b.color)])
     if (s.report_md || s.report) bannerLines.push([dim("report: "), plain(s.report_md || s.report || ""), dim("   (5 Findings · e exports)")])
@@ -229,6 +239,38 @@ export class CockpitPage extends Page {
     await this.refresh()
   }
 
+  private startBudgetEntry() {
+    if (!this.limits || !this.snap || this.snap.status !== "running") {
+      this.ctx.notify("The context size can be changed while an engagement is running", "warn")
+      return
+    }
+    this.budgetEntry = true
+    this.steer.value = String(this.snap.context_budget ?? this.limits.default)
+    this.steer.placeholder = `context size, ${fmtTokens(this.limits.floor)} to ${fmtTokens(this.limits.ceiling)} tokens (up/down slides, enter applies, esc back)`
+    this.focusSteer(true)
+  }
+
+  private async sendBudget() {
+    let n: number | null
+    try {
+      n = parseBudget(this.steer.value)
+      if (n === null) throw new Error("type a number of tokens (automatic can only be chosen before a run starts)")
+    } catch (e) {
+      this.ctx.notify((e as Error).message, "error")
+      return
+    }
+    try {
+      const r = await this.ctx.bridge.call<{ tokens: number; clamped: boolean }>("set_context_budget", {
+        engagement_id: this.ctx.engagementId, tokens: this.limits ? clampBudget(n, this.limits) : n,
+      })
+      this.focusSteer(false)
+      this.ctx.notify(`Context size ${fmtTokens(r.tokens)} tokens${r.clamped ? " (limited by the model's window)" : ""}, applied from the next step`)
+    } catch (e) {
+      this.ctx.notify((e as Error).message, "error")
+    }
+    await this.refresh()
+  }
+
   private startHarEntry() {
     this.harEntry = true
     this.steer.value = ""
@@ -273,6 +315,7 @@ export class CockpitPage extends Page {
     else {
       this.steer.blur()
       this.harEntry = false
+      this.budgetEntry = false
       this.steer.placeholder = "next step override (ctrl+s)"
     }
   }
@@ -284,6 +327,14 @@ export class CockpitPage extends Page {
   onCapturedKey(k: KeyEvent): boolean {
     if (k.name === "escape") {
       this.focusSteer(false)
+      return true
+    }
+    if (this.budgetEntry && this.limits && (k.name === "up" || k.name === "down")) {
+      let current: number | null = null
+      try {
+        current = parseBudget(this.steer.value)
+      } catch {}
+      this.steer.value = String(stepBudget(current ?? this.snap?.context_budget ?? null, k.name === "up" ? 1 : -1, this.limits))
       return true
     }
     return false
@@ -308,6 +359,9 @@ export class CockpitPage extends Page {
       case "c":
         void this.cancel()
         return true
+      case "b":
+        this.startBudgetEntry()
+        return true
       case "r":
         void this.refresh()
         return true
@@ -328,9 +382,12 @@ export class CockpitPage extends Page {
   }
 
   keys(): Array<[string, string]> {
-    if (this.steering) return [["enter", this.harEntry ? "import HAR" : "send"], ["esc", "back"]]
+    if (this.steering)
+      return this.budgetEntry
+        ? [["↑↓", "slide"], ["enter", "apply"], ["esc", "back"]]
+        : [["enter", this.harEntry ? "import HAR" : "send"], ["esc", "back"]]
     if (this.question())
       return [["w", "wait"], ["i", "import HAR"], ["s", "skip"], ["a", "abort"], ["c", "cancel run"], ["ctrl+s", "steer"]]
-    return [["y", "approve gate"], ["n", "decline gate"], ["c", "cancel run"], ["ctrl+s", "steer"], ["r", "refresh"]]
+    return [["y", "approve gate"], ["n", "decline gate"], ["c", "cancel run"], ["b", "context size"], ["ctrl+s", "steer"], ["r", "refresh"]]
   }
 }

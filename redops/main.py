@@ -203,6 +203,20 @@ def _apply_no_llm(no_llm: bool) -> None:
                          "runbook templates and default planner order are used")
 
 
+def _apply_context_budget(tokens: int | None) -> None:
+    """`--context-budget N` is REDOPS_CONTEXT_BUDGET_TOKENS=N for this process: how many tokens of
+    findings the model may be shown each step (the model's window still limits it)."""
+    if tokens is None:
+        return
+    if tokens <= 0:
+        typer.echo("--context-budget must be a positive number of tokens", err=True)
+        raise typer.Exit(code=2)
+    import os
+    from redops.config import get_settings as _gs
+    os.environ["REDOPS_CONTEXT_BUDGET_TOKENS"] = str(tokens)
+    _gs.cache_clear()
+
+
 def _build_plan(target: str, scope: Path, runbook: str):
     from redops.preflight import build_preflight
     from redops.runbooks.library import get_runbook
@@ -224,9 +238,11 @@ def plan(
     runbook: str = typer.Option("full-pentest", "--runbook", help="Runbook ID"),
     as_json: bool = typer.Option(False, "--json", help="Print the plan as JSON"),
     no_llm: bool = typer.Option(False, "--no-llm", help="Plan for a run that calls no model"),
+    context_budget: int | None = typer.Option(None, "--context-budget", help="Tokens of findings the model may be shown each step (default: automatic from the model's window)"),
 ) -> None:
     """Show what an engagement would do, without sending anything. Exit 1 if the target is out of scope."""
     _apply_no_llm(no_llm)
+    _apply_context_budget(context_budget)
     p = _build_plan(target, scope, runbook)
     typer.echo(json.dumps(p.to_dict(), indent=2) if as_json else p.render())
     if not p.target_in_scope:
@@ -242,10 +258,12 @@ def start(
     engagement_id: str | None = typer.Option(None, "--engagement-id"),
     yes: bool = typer.Option(False, "--yes", help="Confirm active probes without prompting (for automation)"),
     no_llm: bool = typer.Option(False, "--no-llm", help="Call no model: runbook templates and the default planner order"),
+    context_budget: int | None = typer.Option(None, "--context-budget", help="Tokens of findings the model may be shown each step (default: automatic from the model's window)"),
 ) -> None:
     import sys
 
     _apply_no_llm(no_llm)
+    _apply_context_budget(context_budget)
 
     from redops.operator_view import EngagementState, verdict
     from redops.preflight import Confirmation, ConfirmationRequired

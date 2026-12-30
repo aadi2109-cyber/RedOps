@@ -67,8 +67,10 @@ class Settings(BaseSettings):
     # Context windows by exact model name, for models the built-in table does not know
     # (REDOPS_MODEL_CONTEXT_WINDOWS='{"my-model": 32768}'). Unknown models are assumed to have 8192.
     model_context_windows: dict[str, int] = Field(default_factory=dict)
-    # The context length the local server (Ollama) was started with. Its default is 4096 below 24 GiB of VRAM.
-    local_context_tokens: int = 4096
+    # The context length asked of the local server (Ollama) on every request, and the window the agent sizes
+    # its prompt for. 32768 is what Ollama itself uses at 24 to 48 GiB of VRAM; on a smaller GPU lower it
+    # (the server's own default is 4096 below 24 GiB). Keep equal to llm.model_profile.DEFAULT_LOCAL_WINDOW.
+    local_context_tokens: int = 32768
     # Tokens of findings and history the agent may show the model per call. Unset = a share of the window.
     context_budget_tokens: int | None = None
     context_share: float = 0.25

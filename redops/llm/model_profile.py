@@ -17,7 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 DEFAULT_WINDOW = 8192
-DEFAULT_LOCAL_WINDOW = 4096          # Ollama's default context length on a GPU with under 24 GiB of VRAM
+DEFAULT_LOCAL_WINDOW = 32768         # what Ollama uses at 24 to 48 GiB of VRAM; sent to the server as num_ctx
 
 # Context window and max output, from https://platform.claude.com/docs/en/models/overview
 # (read 2026-12-29). Matched on the model name's prefix, longest first.
@@ -92,3 +92,59 @@ def planning_budget(
     constrained = available < min(target, BUDGET_FLOOR) or tokens < MIN_BUDGET
     tokens = max(tokens, MIN_BUDGET) if available >= MIN_BUDGET else available
     return ContextBudget(tokens, window, available, constrained, why if tokens == target else f"{why}, limited by room")
+
+
+# ── limits for an operator-chosen budget ───────────────────────────────────
+
+DEFAULT_REPLY_TOKENS = 1200       # what the agent asks the model to leave for its reply
+FIXED_PROMPT_ESTIMATE = 1500      # the rules, tool list and goal: measured per call, estimated for a form
+
+
+def effective_profile(settings=None) -> ModelProfile:
+    """The window a prompt must fit: the cloud model's, or the local fallback's when the run may
+    fall back to it (a prompt built for the larger window would not fit the smaller)."""
+    def text(name: str, default: str) -> str:
+        value = getattr(settings, name, default)
+        return value if isinstance(value, str) else default
+
+    cloud = profile_for(text("cloud_model", ""), settings)
+    if text("llm_cloud_fallback_policy", "warn_and_fallback") != "warn_and_fallback":
+        return cloud
+    local = profile_for(text("local_reasoning_model", ""), settings, local=True)
+    return min(cloud, local, key=lambda p: p.context_window)
+
+
+@dataclass(frozen=True)
+class ContextLimits:
+    """What an operator may choose for the planning-context budget with the current settings."""
+    model: str
+    window: int
+    source: str
+    floor: int
+    ceiling: int
+    default: int              # the automatic budget (no operator choice)
+    limited_by: str = "the model"   # whose window sets the range: the model, or the local fallback
+
+    def to_dict(self) -> dict:
+        return {"model": self.model, "window": self.window, "window_source": self.source,
+                "floor": self.floor, "ceiling": self.ceiling, "default": self.default,
+                "limited_by": self.limited_by}
+
+
+def context_limits(settings=None) -> ContextLimits:
+    """Lowest and highest budget the window allows, and the automatic one. The highest budget
+    leaves room for the reply, an estimated fixed prompt and the safety margin."""
+    profile = effective_profile(settings)
+    window = profile.context_window
+    ceiling = max(MIN_BUDGET, window - DEFAULT_REPLY_TOKENS - FIXED_PROMPT_ESTIMATE - int(window * SAFETY_MARGIN))
+    share = getattr(settings, "context_share", DEFAULT_SHARE)
+    share = share if isinstance(share, float) else DEFAULT_SHARE
+    auto = planning_budget(window, reply_tokens=DEFAULT_REPLY_TOKENS, fixed_prompt_tokens=FIXED_PROMPT_ESTIMATE,
+                           share=share)
+    return ContextLimits(profile.model, window, profile.source, min(BUDGET_FLOOR, ceiling), ceiling, auto.tokens,
+                         "the local fallback model" if profile.source == "local setting" else "the model")
+
+
+def clamp_budget(tokens: int, limits: ContextLimits) -> int:
+    """Keep an operator's number inside what the window allows."""
+    return max(limits.floor, min(limits.ceiling, int(tokens)))

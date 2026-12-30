@@ -34,7 +34,11 @@ class OllamaProvider(LLMProvider):
         max_attempts: int = 3,
         backoff_seconds: float = 1.0,
         sleep=time.sleep,
+        num_ctx: int | None = None,
     ) -> None:
+        # Context length to ask the server for on every request (options.num_ctx). Without it the server
+        # uses its own default (4096 below 24 GiB of VRAM), which would silently cut a longer prompt.
+        self._num_ctx = num_ctx if isinstance(num_ctx, int) and not isinstance(num_ctx, bool) and num_ctx > 0 else None
         self._base_url = base_url.rstrip("/")
         self._api_key = api_key
         self._max_attempts = max(1, max_attempts)
@@ -56,7 +60,10 @@ class OllamaProvider(LLMProvider):
             return False
 
     def complete(self, prompt: str, model: str, options: CompletionOptions) -> CompletionResult:
-        body = json.dumps({"model": model, "prompt": prompt, "stream": False}).encode()
+        request: dict = {"model": model, "prompt": prompt, "stream": False}
+        if self._num_ctx:
+            request["options"] = {"num_ctx": self._num_ctx}
+        body = json.dumps(request).encode()
         req = Request(
             f"{self._base_url}/api/generate",
             data=body,

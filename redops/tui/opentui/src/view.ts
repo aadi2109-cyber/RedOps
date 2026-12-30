@@ -129,6 +129,7 @@ export interface Snapshot {
   runbook: string
   goal: string
   scope_path: string
+  context_budget?: number | null
   runbook_gates?: string[]
   report?: string
   report_md?: string
