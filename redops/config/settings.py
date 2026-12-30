@@ -74,6 +74,8 @@ class Settings(BaseSettings):
     # Tokens of findings and history the agent may show the model per call. Unset = a share of the window.
     context_budget_tokens: int | None = None
     context_share: float = 0.25
+    # Knowledge packs (docs/knowledge-packs.md) shown to the model, comma separated: REDOPS_KNOWLEDGE_PACKS=a,b
+    knowledge_packs: str = ""
     anthropic_api_key: str | None = Field(default=None, repr=False)
     nvidia_api_key: str | None = Field(default=None, repr=False)
     ollama_api_key: str | None = Field(default=None, repr=False)

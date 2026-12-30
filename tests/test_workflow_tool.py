@@ -295,8 +295,8 @@ def test_a_bad_workflow_file_ends_plan_with_exit_2(tmp_path, cli):
     bad.write_text("id: w\nsteps: []", encoding="utf-8")
     scope = tmp_path / "scope.yaml"
     scope.write_text("cidr_ranges: ['127.0.0.0/8']\n", encoding="utf-8")
-    out = cli("plan", "127.0.0.1", "--scope", str(scope), "--workflow", str(bad))
-    assert out.exit_code == 2
+    out = cli("plan", "--target", "127.0.0.1", "--scope", str(scope), "--workflow", str(bad))
+    assert out.exit_code == 2 and "non-empty" in out.output     # the workflow was the reason, not a missing option
 
 
 # ── the engagement loop ────────────────────────────────────────────────────

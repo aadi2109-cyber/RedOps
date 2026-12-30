@@ -39,6 +39,7 @@ include = ["redops*"]
 redops = [
     "prompts/**/*.yaml",
     "tools/*.yaml",
+    "knowledge/library/*/*.md",
     "tools/examples/*.yaml",
     "toolchain/tools.lock.json",
     "workflows/examples/*.yaml",
