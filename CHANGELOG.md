@@ -16,6 +16,7 @@ Bump `version` in `pyproject.toml` in the same commit.
 - `ExecutionEngine.scope_gate` and `ExecutionEngine.audit()`, and `Planner.make_task(target=, overrides=)`, for work against a host other than the engagement target.
 
 ### Changed
+- The agent's planning context is built within the model's window instead of a fixed 2000 words (`docs/context-management.md`): identical findings collapse with a count, every finding type gets a share (types the objective can produce first), and whatever is cut is counted in one closing line. The context also shows how earlier objectives ended and the last 3 actions. Tokens are counted with a conservative estimate that a real tokenizer can replace. New settings: `model_context_windows`, `local_context_tokens`, `context_budget_tokens`, `context_share`.
 - `CyberAgent` runs capabilities through a shared `TaskExecutor` (`redops/core/task_executor.py`); behaviour is unchanged. `PluginRegistry.resolve()` takes an optional `tool_id` and `Task` an optional `tool_id` pin: only that tool is considered, with no fallback, and it must be installed and meet the OPSEC level. Nothing sets a pin yet.
 - The standalone `nmap` port-scan adapter is removed. `rustscan` is the only `port_scan` tool; it still runs the `nmap` binary (`-sV`) on just the ports it found, so `nmap` stays a runtime dependency. Without `rustscan`, `port_scan` is unavailable.
 
