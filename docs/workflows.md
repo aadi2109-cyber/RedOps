@@ -9,8 +9,8 @@ Check a file, and see everything it can run, without running anything:
 redops workflow validate redops/workflows/examples/web-recon.yaml
 ```
 
-This release ships the file format, the validator and the runner. Starting a workflow from `redops start` and
-letting the model call or propose one come next.
+See *Starting a workflow* and *Proposals* below for running one from `redops start`, and for how the model calls and
+proposes workflows. `docs/extensibility.md` shows where workflows fit.
 
 ## The file
 
@@ -28,7 +28,7 @@ steps:
     else: [...]                    # runs when `when` was false
 ```
 
-Two more kinds of entry run other entries repeatedly. Both **must** state a ceiling:
+Two more kinds of entry run other entries repeatedly (three complete examples are in `redops/workflows/examples/`). Both **must** state a ceiling:
 
 ```yaml
   - foreach: "findings(type='web_host')"   # one run of `do` per matching finding

@@ -1,0 +1,26 @@
+# Example workflow: look for vulnerabilities on every web host, widening the template severity only while nothing
+# has been found, then match services against known CVEs. Loops are capped: at most 10 hosts and 3 rounds.
+# Check it with:  redops workflow validate redops/workflows/examples/vuln-triage.yaml
+id: vuln-triage
+info:
+  name: Vulnerability triage
+  description: Scan web hosts, widen the severity filter if nothing is found, then correlate CVEs.
+steps:
+  - id: ports
+    capability: port_scan
+    then:
+      - id: probe
+        capability: http_probe
+        when: "any(type='open_port', port=[80, 443, 8080, 8443])"
+        then:
+          - repeat_until: "any(type='vulnerability', severity=['high', 'critical'])"
+            max_rounds: 3
+            values: [critical, high, medium]    # the first round only asks for critical findings
+            do:
+              - id: scan
+                capability: vuln_scan
+                tool: nuclei                    # pinned: this workflow is written for nuclei's severity option
+                with: {severity: "{round.value}"}
+      - id: cves
+        capability: cve_correlation
+        when: "count(type='service') > 0"

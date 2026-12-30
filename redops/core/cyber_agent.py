@@ -122,6 +122,7 @@ _RULES = """HARNESS RULES (enforced by the harness, not negotiable):
 - Scope, approvals, opsec level and limits are decided by the harness. Never put keys such as target, scope, approved, policy, opsec, provider or timeout in options; the proposal is rejected.
 - Only the option keys listed for each tool are accepted. Unknown keys reject the whole proposal.
 - Prerequisite tools (for example port_scan before web_path_discovery) are run for you if missing.
+- When a tool lists "tools:" with several choices, the first is used unless you add "use": "<tool id from that list>" to your reply. Any other id is rejected.
 - Tools marked UNAVAILABLE below cannot run in this engagement; choosing one wastes an iteration.
 - Every action's outcome is reported back under LAST ACTION RESULT in the next prompt. Read it before choosing.
 """
@@ -466,14 +467,36 @@ class CyberAgent:
                     break
                 continue
 
-            logger.info("[CyberAgent] → %s %s", cap_id, json.dumps(tool_options, default=str)[:120])
+            pinned = choice.get("use") if isinstance(choice.get("use"), str) else None
+            if pinned:
+                choices = self._tool_choices(cap_id, target_type)
+                if pinned not in choices:
+                    feedback = (
+                        f"{cap_id} was not run: {sanitize_untrusted(pinned, 60)!r} is not an installed tool "
+                        f"that can run it here. Tools for {cap_id}: {', '.join(choices) or '(none)'}. "
+                        'Leave out "use" to run the default.'
+                    )
+                    consecutive_failures += 1
+                    last_problem = f"{cap_id}: use {sanitize_untrusted(pinned, 60)!r} rejected"
+                    logger.warning("[CyberAgent] %s (failure %d/%d)", last_problem,
+                                   consecutive_failures, _MAX_CONSECUTIVE_FAILURES)
+                    report.tool_calls.append(f"{cap_id}:rejected")
+                    if consecutive_failures >= _MAX_CONSECUTIVE_FAILURES:
+                        break
+                    continue
+                self._audit_emit("tool_pinned", engagement_id=engagement_id, capability=cap_id, tool=pinned,
+                                 default=choices[0], pinned_by="model")
+
+            logger.info("[CyberAgent] → %s%s %s", cap_id, f" (use {pinned})" if pinned else "",
+                        json.dumps(tool_options, default=str)[:120])
 
             ctx_args = (engagement, target_type, objective, engagement_id)
-            result = await self._execute_capability(cap_id, tool_options, *ctx_args, guard=guard)
+            result = await self._execute_capability(cap_id, tool_options, *ctx_args, guard=guard, tool_id=pinned)
             if result.status == "prereq_blocked":
                 # Schedule the missing prerequisite capabilities first, then retry once.
                 if await self._ensure_prereqs(cap_id, *ctx_args, depth=0, guard=guard):
-                    result = await self._execute_capability(cap_id, tool_options, *ctx_args, guard=guard)
+                    result = await self._execute_capability(cap_id, tool_options, *ctx_args, guard=guard,
+                                                            tool_id=pinned)
             if result.status == "loop_guard":
                 feedback = f"{cap_id} was not run: {sanitize_untrusted(result.error or 'loop guard', 300)}"
                 consecutive_failures += 1
@@ -655,6 +678,23 @@ class CyberAgent:
             logger.debug("[CyberAgent] availability check failed for %s: %s", cap_id, exc)
         return ""
 
+    def _tool_choices(self, cap_id: str, target_type: str) -> list[str]:
+        """Ids of the installed tools that may run ``cap_id`` here, default first. Empty if there is no registry."""
+        from redops.core.opsec import OPSEC_LEVELS, get_policy
+
+        registry = getattr(self._planner, "_registry", None)
+        if registry is None or not hasattr(registry, "tools_for"):
+            return []
+        runbook = getattr(self._planner, "_runbook", None)
+        level = getattr(runbook, "opsec_level", "NORMAL") if runbook else "NORMAL"
+        if level not in OPSEC_LEVELS:
+            level = "NORMAL"
+        try:
+            return [m.tool_id for m in registry.tools_for(cap_id, get_policy(level))]
+        except Exception as exc:  # noqa: BLE001 - advisory; the engine decides
+            logger.debug("[CyberAgent] tool choices unavailable for %s: %s", cap_id, exc)
+            return []
+
     def _render_tools(self, target_type: str) -> tuple[str, str, str]:
         """(available tool lines, UNAVAILABLE block, comma-joined valid names)."""
         lines, unavailable, names = [], [], []
@@ -664,10 +704,13 @@ class CyberAgent:
                 continue
             names.append(t["tool"])
             keys = ", ".join(sorted(LLM_OPTION_KEYS.get(t["tool"], ()))) or "(none)"
+            choices = self._tool_choices(t["tool"], target_type)
+            pick = (f"\n    tools: {', '.join(c + (' (default)' if i == 0 else '') for i, c in enumerate(choices))}"
+                    if len(choices) > 1 else "")
             lines.append(
                 f"  {t['tool']} ({t['category']}): {t['description']}\n"
                 f"    option keys: {keys}\n"
-                f"    example options: {t['options']}"
+                f"    example options: {t['options']}{pick}"
             )
         block = "UNAVAILABLE TOOLS (do not choose):\n" + "\n".join(unavailable) + "\n" if unavailable else ""
         return "\n".join(lines) or "  (none)", block, ", ".join(names)
@@ -826,12 +869,16 @@ class CyberAgent:
         if len(chosen) > 1:
             return None, f'reply with only one of {", ".join(chosen)}'
         if chosen and chosen[0] != "tool":
+            if obj.get("use") is not None:
+                return None, '"use" only goes with "tool"'
             if not isinstance(obj[chosen[0]], str) or not obj[chosen[0]].strip():
                 return None, f'"{chosen[0]}" must be a non-empty string'
             return obj, ""
         tool = obj.get("tool")
         if not isinstance(tool, str) or not tool.strip():
             return None, 'missing "tool" (or {"done": true})'
+        if obj.get("use") is not None and (not isinstance(obj["use"], str) or not obj["use"].strip()):
+            return None, '"use" must be a tool id string'
         if obj.get("options") is not None and not isinstance(obj["options"], dict):
             return None, '"options" must be a JSON object'
         return obj, ""

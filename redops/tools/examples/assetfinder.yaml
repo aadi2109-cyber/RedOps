@@ -1,0 +1,35 @@
+# Example tool manifest: a second subdomain finder (tomnomnom/assetfinder), next to the built-in subfinder.
+#
+# Copy it to ~/.redops/tools/ (or the directory in REDOPS_TOOLS_DIR) to use it. Then:
+#   redops tools check            # nothing to install: assetfinder is not in the lock, install it with `go install`
+#   redops plan example.com       # subdomain_enum now lists two tools; subfinder (priority 100) stays the default
+# The model can pick this one with {"tool": "subdomain_enum", "use": "assetfinder"}, and a workflow with
+# `tool: assetfinder`. See docs/tool-manifests.md for every field.
+schema: 1
+id: assetfinder
+capability: subdomain_enum
+description: assetfinder - finds subdomains from public sources
+binary: assetfinder
+version_flag: ["--help"]            # assetfinder has no version flag; any exit code 0 means it is installed
+risk: LOW
+priority: 150                       # higher than subfinder's 100, so it is only used when pinned or when it is the only one
+timeout_seconds: 120
+input_types: [domain]
+output_schema: subdomain_list
+command:                            # an argv list, never a shell string
+  - assetfinder
+  - --subs-only
+  - "{target}"
+output:
+  format: lines                     # one subdomain per line on stdout
+  hash_of: evidence
+  finding:
+    type: subdomain
+    target: "{line:lower}"
+    title: "{line:lower}"
+    description: Subdomain discovered by assetfinder
+    severity: info
+    evidence:
+      type: subdomain
+      value: "{line:lower}"
+      confidence: MEDIUM

@@ -1,0 +1,21 @@
+# Example workflow: from a domain to its web hosts. Subdomains, then DNS, then an HTTP probe, each only if the
+# step before it found something.
+# Check it with:  redops workflow validate redops/workflows/examples/subdomain-to-web.yaml
+id: subdomain-to-web
+info:
+  name: Subdomains to web hosts
+  description: Enumerate subdomains, resolve them, then probe what answers over HTTP.
+steps:
+  - id: subs
+    capability: subdomain_enum
+    then:
+      - id: resolve
+        capability: dns_resolution
+        when: "count(type='subdomain') > 0"
+        else:
+          - id: nothing-found
+            capability: http_probe        # nothing to resolve: probe the engagement target itself
+        then:
+          - id: probe
+            capability: http_probe
+            when: "count(type='dns_resolution') > 0"
