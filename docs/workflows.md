@@ -83,3 +83,38 @@ workflow. Each decision (step run, condition result, skip, loop count) is also r
 The result lists every entry with its status (`success`, `zero_results`, `tool_error`, `scope_blocked`, `skipped`,
 `refused`, `error`, ...) and finishes as `complete`, `partial` (something failed or was refused) or `stopped`
 (cancelled, or a ceiling was reached).
+
+## Starting a workflow
+
+- **By the operator:** `redops plan TARGET --workflow FILE` shows the workflow in the plan (every capability it can run,
+  any that scope would block, the most runs it can cause) and `redops start TARGET --workflow FILE` runs it first,
+  before the objectives. The plan digest covers the file, so the operator confirms exactly the file that runs. The
+  result is in the run summary and report; a workflow that fails or stops does not end the engagement.
+- **By the model:** every workflow installed in `~/.redops/workflows/*.yaml` (`REDOPS_WORKFLOWS_DIR` overrides) is
+  listed in the model's prompt with the capabilities it uses and its run ceiling. The model replies
+  `{"workflow": "<id>"}`; the whole workflow counts as one agent action, every step goes through the engine as above,
+  and the model gets back a bounded summary (status, then one line per step) and finds the findings in its next
+  context. The same workflow with the same target is refused a second time in a row by `LoopGuard`. Only the operator
+  installs files there.
+
+## Proposals
+
+Off by default. With `workflow_proposals_enabled: true` (`REDOPS_WORKFLOW_PROPOSALS_ENABLED=true`) the prompt also
+describes the format and the model may reply `{"propose_workflow": "<the YAML>"}`, at most 3 times per engagement.
+
+A proposal is validated like any file, so a bad one comes back to the model with the reason. A good one is saved under
+`~/.redops/workflows/proposed/` (mode 0600, 20 pending at most), where nothing runs from it, and the model is told it
+cannot run until the operator approves it. The operator then uses:
+
+```
+redops workflow proposals          # what is waiting
+redops workflow show ID            # everything it can run and the most runs, then the file as proposed
+redops workflow approve ID         # asks first (--yes without a terminal); the file is validated again as it is now
+redops workflow reject ID
+redops workflow list               # installed workflows and any file that failed to load
+```
+
+Approving moves the file into the installed directory, so a running engagement can call it from its next step.
+`workflow_proposed`, `workflow_approved` (with the hash and whether the file was edited after it was proposed) and
+`workflow_rejected` are written to the audit ledger. A proposal cannot set scope, approvals, OPSEC, limits or the
+target, because the same load-time checks apply.

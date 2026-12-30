@@ -81,6 +81,7 @@ class PreflightPlan:
     digest: str = ""
     llm_enabled: bool = True
     context: dict = field(default_factory=dict)   # the planning-context budget the model will get
+    workflow: dict = field(default_factory=dict)  # a workflow file the operator attached (its hash is in the digest)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -119,6 +120,14 @@ class PreflightPlan:
         else:
             lines.append("  LLM              : OFF - no model is called; goal text is ignored, runbook templates "
                          "and the default planner order are used")
+        if self.workflow:
+            wf = self.workflow
+            lines.append(f"  workflow         : {wf['id']} (file sha256 {wf['sha256'][:16]}, at most {wf['max_runs']} capability runs)")
+            for c in wf["capabilities"]:
+                kind = "active " if c["active"] else "passive"
+                lines.append(f"    - {c['id']:<20} {kind} noise={c['noise']:<6} ports={c['ports']}"
+                             + (f"  via {c['tool']}" if c["tool"] else "")
+                             + (f"  BLOCKED: {c['blocked']}" if c["blocked"] else ""))
         if self.llm_enabled and self.context:
             cx = self.context
             how = "operator setting" if cx.get("override") else "automatic"
@@ -198,7 +207,7 @@ def planned_stages(runbook, target: str) -> tuple[list[str], list[str]]:
 
 
 def build_preflight(*, target: str, scope_definition, runbook, settings=None,
-                    enforce_ports: bool = True) -> PreflightPlan:
+                    enforce_ports: bool = True, workflow=None) -> PreflightPlan:
     """Describe what ``runbook`` will do against ``target`` within ``scope_definition``."""
     target_type = detect_target_type(target)
     ttype = getattr(target_type, "value", str(target_type))
@@ -239,6 +248,26 @@ def build_preflight(*, target: str, scope_definition, runbook, settings=None,
     for c in (c for p in phases for c in p.capabilities if c.blocked):
         warnings.append(f"{c.id}: {c.blocked}")
 
+    wf_plan: dict = {}
+    if workflow is not None:
+        from redops.workflows.model import Step, walk
+        seen: set[tuple[str, str]] = set()
+        wf_caps: list[dict] = []
+        for node in walk(workflow.steps):
+            if not isinstance(node, Step) or (node.capability, node.tool) in seen:
+                continue
+            seen.add((node.capability, node.tool))
+            cap = CAPABILITY_REGISTRY[node.capability]
+            ports, blocked = _effective_ports(cap, allowed_ports, enforce_ports)
+            wf_caps.append({"id": cap.id, "name": cap.name, "phase": cap.phase, "active": cap.opsec_min != "SILENT",
+                            "noise": cap.noise_level, "gated": cap.phase in gated, "ports": ports,
+                            "blocked": blocked, "tool": node.tool})
+        wf_plan = {"id": workflow.id, "name": workflow.name, "source": workflow.source, "sha256": workflow.sha256,
+                   "max_runs": workflow.max_runs, "capabilities": wf_caps}
+        for wc in wf_caps:
+            if wc["blocked"]:
+                warnings.append(f"workflow {workflow.id}: {wc['id']}: {wc['blocked']}")
+
     budget = {"warn_at_usd": 3.0, "halt_at_usd": 5.0}
     ledger_path = "operator.log.jsonl"
     if settings is not None:
@@ -265,12 +294,13 @@ def build_preflight(*, target: str, scope_definition, runbook, settings=None,
                "enforce_ports": enforce_ports},
         target_in_scope=rejection is None, target_rejection=rejection or "",
         effective_hosts=hosts, phases=phases, gates=sorted(g for g in gated if any(p.phase == g for p in phases)),
-        requires_confirmation=any(p.active for p in phases),
+        requires_confirmation=any(p.active for p in phases) or any(wc["active"] for wc in wf_plan.get("capabilities", [])),
         budget=budget,
         audit={"ledger_path": ledger_path, "fail_closed_phases": sorted(GATED_PHASES | set(runbook.gates or []))},
         warnings=warnings,
         llm_enabled=bool(getattr(settings, "llm_enabled", True)),
         context=context,
+        workflow=wf_plan,
     )
     result.digest = _digest(result)
     return result

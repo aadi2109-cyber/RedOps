@@ -61,6 +61,7 @@ def run_engagement(
     write_report: bool = True,
     confirmation=None,
     state=None,
+    workflow=None,
 ) -> dict:
     """Run one engagement to completion. Returns a summary dict (status, id, report path).
 
@@ -83,7 +84,7 @@ def run_engagement(
     scope_gate.check(target)
 
     plan = build_preflight(target=target, scope_definition=scope_definition, runbook=get_runbook(runbook),
-                           settings=settings, enforce_ports=settings.scope_enforce_ports)
+                           settings=settings, enforce_ports=settings.scope_enforce_ports, workflow=workflow)
     require_confirmation(plan, confirmation)
 
     engagement_id = engagement_id or f"eng-{uuid4().hex[:8]}"
@@ -149,6 +150,8 @@ def run_engagement(
         settings=settings,
     )
     agent_loop.set_cyber_agent(cyber_agent)
+    if workflow is not None:
+        agent_loop.set_workflow(workflow, audit=operator_log.emit)
     if state is not None:
         state.engagement_id = engagement_id
         state.attach(event_bus)
@@ -165,6 +168,10 @@ def run_engagement(
                "failed_objectives": list(getattr(result, "failed_objectives", []) or []),
                "unrun_capabilities": list(getattr(result, "unrun_capabilities", []) or []),
                "llm_enabled": bool(getattr(settings, "llm_enabled", True))}
+
+    wf_result = getattr(agent_loop, "workflow_result", None)
+    if wf_result is not None:
+        summary["workflow"] = wf_result.to_dict()
 
     # Surface runs that did not fully cover their target so a CLI user is never
     # told a scan "completed" when some of it failed, timed out or was cancelled.

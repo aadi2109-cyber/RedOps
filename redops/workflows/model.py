@@ -57,6 +57,7 @@ class Workflow:
     steps: list[Node]
     max_runs: int                        # most capability runs this file can ever cause
     source: str = ""
+    sha256: str = ""                     # of the file text: what an operator approved is what runs
 
 
 def walk(nodes: list[Node]):

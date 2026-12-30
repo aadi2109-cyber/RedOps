@@ -24,6 +24,7 @@ ceilings, and the most capability runs the file can cause is computed and capped
 """
 from __future__ import annotations
 
+import hashlib
 import re
 from pathlib import Path
 from typing import Any
@@ -67,7 +68,9 @@ def load_text(text: str, *, source: str = "<workflow>", check_tools: bool = True
         data = yaml.safe_load(text)
     except yaml.YAMLError as exc:
         raise WorkflowError(f"{source}: not valid YAML: {exc}") from exc
-    return _Loader(source, check_tools).workflow(data)
+    wf = _Loader(source, check_tools).workflow(data)
+    wf.sha256 = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return wf
 
 
 class _Loader:

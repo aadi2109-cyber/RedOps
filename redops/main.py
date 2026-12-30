@@ -220,7 +220,19 @@ def _apply_context_budget(tokens: int | None) -> None:
     _gs.cache_clear()
 
 
-def _build_plan(target: str, scope: Path, runbook: str):
+def _load_workflow(path: Path | None):
+    """The workflow file given with --workflow, validated, or None. A bad file ends the command (exit 2)."""
+    if path is None:
+        return None
+    from redops.workflows.loader import WorkflowError, load_file
+    try:
+        return load_file(path)
+    except WorkflowError as exc:
+        log_line("FAIL", str(exc))
+        raise typer.Exit(code=2) from exc
+
+
+def _build_plan(target: str, scope: Path, runbook: str, workflow=None):
     from redops.preflight import build_preflight
     from redops.runbooks.library import get_runbook
 
@@ -231,7 +243,7 @@ def _build_plan(target: str, scope: Path, runbook: str):
         log_line("ERROR", str(exc))
         raise typer.Exit(code=1) from exc
     return build_preflight(target=target, scope_definition=load_scope(scope), runbook=rb,
-                           settings=settings, enforce_ports=settings.scope_enforce_ports)
+                           settings=settings, enforce_ports=settings.scope_enforce_ports, workflow=workflow)
 
 
 @app.command()
@@ -242,11 +254,12 @@ def plan(
     as_json: bool = typer.Option(False, "--json", help="Print the plan as JSON"),
     no_llm: bool = typer.Option(False, "--no-llm", help="Plan for a run that calls no model"),
     context_budget: int | None = typer.Option(None, "--context-budget", help="Tokens of findings the model may be shown each step (default: automatic from the model's window)"),
+    workflow: Path | None = typer.Option(None, "--workflow", exists=True, dir_okay=False, help="Run this workflow file at the start of the engagement (see `redops workflow validate`)"),
 ) -> None:
     """Show what an engagement would do, without sending anything. Exit 1 if the target is out of scope."""
     _apply_no_llm(no_llm)
     _apply_context_budget(context_budget)
-    p = _build_plan(target, scope, runbook)
+    p = _build_plan(target, scope, runbook, _load_workflow(workflow))
     typer.echo(json.dumps(p.to_dict(), indent=2) if as_json else p.render())
     if not p.target_in_scope:
         raise typer.Exit(code=1)
@@ -262,6 +275,7 @@ def start(
     yes: bool = typer.Option(False, "--yes", help="Confirm active probes without prompting (for automation)"),
     no_llm: bool = typer.Option(False, "--no-llm", help="Call no model: runbook templates and the default planner order"),
     context_budget: int | None = typer.Option(None, "--context-budget", help="Tokens of findings the model may be shown each step (default: automatic from the model's window)"),
+    workflow: Path | None = typer.Option(None, "--workflow", exists=True, dir_okay=False, help="Run this workflow file at the start of the engagement (see `redops workflow validate`)"),
 ) -> None:
     import sys
 
@@ -273,7 +287,8 @@ def start(
     from redops.runtime import run_engagement
     try:
         scope_definition = load_scope(scope)
-        preview = _build_plan(target, scope, runbook)
+        wf = _load_workflow(workflow)
+        preview = _build_plan(target, scope, runbook, wf)
         typer.echo(preview.render())
         if not preview.target_in_scope:
             raise ScopeViolation(preview.target_rejection)
@@ -303,8 +318,14 @@ def start(
             event_printer=_cli_event_handler,
             confirmation=confirmation,
             state=state,
+            workflow=wf,
         )
         outcome, reasons = verdict(summary, state)
+        wf_summary = summary.get("workflow")
+        if wf_summary:
+            log_line("INFO" if wf_summary["status"] == "complete" else "WARN",
+                     f"workflow {wf_summary['workflow']}: {wf_summary['status']}, {wf_summary['runs']} capability runs"
+                     + (f" (stopped: {wf_summary['stop_reason']})" if wf_summary["stop_reason"] else ""))
         log_line("DONE", f"status={summary['status']} ({outcome}) | findings={summary['total_findings']} "
                          f"| duration={summary['duration_seconds']:.1f}s")
         if reasons:
@@ -420,6 +441,106 @@ def workflow_validate(
         raise typer.Exit(code=1) from exc
     typer.echo(describe(wf))
     log_line("OK", f"{wf.id}: valid, at most {wf.max_runs} capability runs")
+
+
+def _workflow_audit():
+    """The audit hook the workflow commands write through (the operator ledger)."""
+    from redops.kernel.ledger import Ledger
+    return Ledger(get_settings().operator_log_path).emit
+
+
+@workflow_app.command("list")
+def workflow_list() -> None:
+    """List installed workflows (the ones the model may call) and any file that failed to load."""
+    from redops.workflows import registry as wf_registry
+
+    reg = wf_registry.load_registry()
+    log_line("INFO", f"workflows directory: {wf_registry.workflows_dir()}")
+    for wf in reg.workflows.values():
+        typer.echo(f"  {wf.id:<24} {wf.max_runs:>4} runs at most  {wf.name}")
+    if not reg.workflows:
+        typer.echo("  (none installed)")
+    for name, message in reg.errors:
+        log_line("FAIL", message)
+    pending = len(wf_registry.list_proposals())
+    if pending:
+        log_line("INFO", f"{pending} proposal(s) waiting: redops workflow proposals")
+
+
+@workflow_app.command("proposals")
+def workflow_proposals() -> None:
+    """List workflows the model proposed. Nothing in this list can run until you approve it."""
+    from redops.workflows import registry as wf_registry
+
+    props = wf_registry.list_proposals()
+    for p in props:
+        runs = f"{p.workflow.max_runs} runs at most" if p.workflow else f"INVALID: {p.error}"
+        typer.echo(f"  {p.id:<24} {runs}  proposed {p.proposed_at[:19]} by {p.proposed_by or '?'} "
+                   f"(engagement {p.engagement_id or '-'})")
+    if not props:
+        typer.echo("  (no proposals waiting)")
+
+
+@workflow_app.command("show")
+def workflow_show(workflow_id: str = typer.Argument(..., help="Proposal id")) -> None:
+    """Show a proposed workflow: what it can run, then the file as proposed."""
+    from redops.workflows import registry as wf_registry
+    from redops.workflows.describe import describe
+    from redops.workflows.loader import WorkflowError
+
+    try:
+        prop = wf_registry.get_proposal(workflow_id)
+    except WorkflowError as exc:
+        log_line("FAIL", str(exc))
+        raise typer.Exit(code=1) from exc
+    if prop.workflow is None:
+        log_line("FAIL", f"this proposal no longer validates: {prop.error}")
+    else:
+        typer.echo(describe(prop.workflow))
+    typer.echo("\n--- file as proposed ---\n" + prop.path.read_text(encoding="utf-8"))
+
+
+@workflow_app.command("approve")
+def workflow_approve(
+    workflow_id: str = typer.Argument(..., help="Proposal id"),
+    yes: bool = typer.Option(False, "--yes", help="Approve without asking (for automation)"),
+) -> None:
+    """Install a proposed workflow so the model can call it. You see what it can run first."""
+    from redops.workflows import registry as wf_registry
+    from redops.workflows.describe import describe
+    from redops.workflows.loader import WorkflowError
+
+    try:
+        prop = wf_registry.get_proposal(workflow_id)
+        if prop.workflow is None:
+            raise WorkflowError(f"the proposal no longer validates: {prop.error}")
+        typer.echo(describe(prop.workflow))
+        if not yes:
+            if not _stdin_is_tty():
+                log_line("ERROR", "no terminal is attached; review it with `redops workflow show` and re-run with --yes")
+                raise typer.Exit(code=1)
+            if not typer.confirm("Install this workflow so the model can call it?", default=False):
+                log_line("INFO", "Not approved; nothing was installed")
+                raise typer.Exit(code=1)
+        wf_registry.approve(workflow_id, actor="operator(cli)", audit=_workflow_audit())
+    except WorkflowError as exc:
+        log_line("FAIL", str(exc))
+        raise typer.Exit(code=1) from exc
+    log_line("OK", f"installed {workflow_id} in {wf_registry.workflows_dir()}")
+
+
+@workflow_app.command("reject")
+def workflow_reject(workflow_id: str = typer.Argument(..., help="Proposal id")) -> None:
+    """Delete a proposed workflow."""
+    from redops.workflows import registry as wf_registry
+    from redops.workflows.loader import WorkflowError
+
+    try:
+        wf_registry.reject(workflow_id, actor="operator(cli)", audit=_workflow_audit())
+    except WorkflowError as exc:
+        log_line("FAIL", str(exc))
+        raise typer.Exit(code=1) from exc
+    log_line("OK", f"rejected {workflow_id}")
 
 
 @app.command()

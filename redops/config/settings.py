@@ -83,6 +83,9 @@ class Settings(BaseSettings):
     # False (REDOPS_LLM_ENABLED=false or `--no-llm`): no model is built or called. Goal text is
     # ignored, objectives come from the runbook templates and the planner keeps its default order.
     llm_enabled: bool = True
+    # Let the model propose new workflow files. A proposal is only saved; it cannot run until the operator
+    # approves it with `redops workflow approve`. Off unless you switch it on.
+    workflow_proposals_enabled: bool = False
     phase_failure_policy: str = "halt"
     scope_enforce_ports: bool = True
     # Passive traffic analyzer: seconds with no captured request for the target before

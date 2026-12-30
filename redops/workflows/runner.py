@@ -46,6 +46,7 @@ class WorkflowResult:
     records: list[Record] = field(default_factory=list)
     runs: int = 0
     stop_reason: str = ""
+    findings: list = field(default_factory=list)   # what the steps produced, for the caller's totals
 
     def counts(self) -> dict[str, int]:
         out: dict[str, int] = {}
@@ -231,6 +232,7 @@ class WorkflowRunner:
         self._result.runs += 1
         ok = status in USABLE_STATUSES
         count = len(result.findings)
+        self._result.findings.extend(result.findings)
         self._steps[n.id] = {"status": status, "ok": ok, "ran": True, "findings": count}
         self._note(path, "step", status, findings=count, detail="" if ok else str(result.error or ""), **meta)
         await self._nodes(n.then if ok else n.on_failure, path + (" then" if ok else " on_failure"), names)
