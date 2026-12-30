@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""Pin each tool in redops/toolchain/tools.lock.json to a release, with checksums taken from the project itself.
+
+For every tool the script:
+  1. picks the version (``--version NAME=X.Y.Z``, else the latest GitHub release; entries that are already pinned
+     keep their version unless ``--upgrade`` is given),
+  2. reads the project's own published ``<name>_<version>_checksums.txt`` for the release,
+  3. downloads each linux asset and checks that its SHA-256 equals the published one,
+  4. writes the version, URLs and hashes into the lock.
+
+Nothing is written for a tool if any step disagrees; the other tools are still updated and the exit code is 1.
+Run by .github/workflows/update-tools-lock.yml, which opens a pull request with the result for review.
+
+    python scripts/update_tools_lock.py [--upgrade] [--version httpx=1.6.9] [NAME ...]
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import sys
+from pathlib import Path
+from typing import Callable
+from urllib.request import Request, urlopen
+
+ROOT = Path(__file__).resolve().parent.parent
+LOCK = ROOT / "redops" / "toolchain" / "tools.lock.json"
+PLATFORMS = ("linux-amd64", "linux-arm64")
+_VERSION = re.compile(r"^[0-9][0-9A-Za-z.+_-]{0,31}$")
+
+Fetch = Callable[[str], bytes]
+
+
+def fetch(url: str) -> bytes:
+    headers = {"User-Agent": "redops-update-tools-lock"}
+    token = os.environ.get("GITHUB_TOKEN")
+    if token and url.startswith("https://api.github.com/"):
+        headers["Authorization"] = f"Bearer {token}"          # only ever sent to the API host
+    with urlopen(Request(url, headers=headers), timeout=120) as resp:    # noqa: S310 - https URLs built below
+        return resp.read()
+
+
+def latest_version(repo: str, get: Fetch) -> str:
+    tag = json.loads(get(f"https://api.github.com/repos/{repo}/releases/latest"))["tag_name"]
+    version = str(tag).lstrip("v")
+    if not _VERSION.match(version):
+        raise ValueError(f"{repo}: the latest release tag {tag!r} is not a plain version")
+    return version
+
+
+def parse_checksums(text: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and re.fullmatch(r"[0-9a-f]{64}", parts[0]):
+            out[parts[1].lstrip("*")] = parts[0]
+    return out
+
+
+def pin_tool(name: str, entry: dict, version: str, get: Fetch) -> dict:
+    """The entry with its version and assets filled in. Raises ValueError on any disagreement."""
+    repo, archive = entry["repo"], entry["archive"]
+    base = f"https://github.com/{repo}/releases/download/v{version}"
+    published = parse_checksums(get(f"{base}/{name}_{version}_checksums.txt").decode("utf-8", "replace"))
+    assets: dict[str, dict] = {}
+    for plat in PLATFORMS:
+        asset = f"{name}_{version}_{plat.replace('-', '_')}.{archive}"
+        if asset not in published:
+            raise ValueError(f"{name}: {asset} is not in the project's checksums file")
+        data = get(f"{base}/{asset}")
+        actual = hashlib.sha256(data).hexdigest()
+        if actual != published[asset]:
+            raise ValueError(f"{name}: {asset}: downloaded {actual}, project publishes {published[asset]}")
+        assets[plat] = {"url": f"{base}/{asset}", "sha256": actual}
+    return {**{k: v for k, v in entry.items() if k not in ("version", "assets")}, "version": version, "assets": assets}
+
+
+def update(lock: dict, names: list[str], versions: dict[str, str], upgrade: bool, get: Fetch) -> tuple[dict, list[str]]:
+    errors: list[str] = []
+    tools = dict(lock["tools"])
+    for name in names or list(tools):
+        entry = tools[name]
+        pinned = bool(entry.get("version"))
+        if pinned and not upgrade and name not in versions:
+            continue
+        try:
+            version = versions.get(name) or latest_version(entry["repo"], get)
+            if pinned and version == entry["version"]:
+                continue
+            tools[name] = pin_tool(name, entry, version, get)
+            print(f"{name}: pinned {version}")
+        except Exception as exc:                          # noqa: BLE001 - one tool failing must not hide the others
+            errors.append(f"{name}: {exc}")
+    return {**lock, "tools": tools}, errors
+
+
+def main(argv: list[str] | None = None, get: Fetch = fetch) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("names", nargs="*", help="tools to update (default: all)")
+    ap.add_argument("--upgrade", action="store_true", help="move already pinned tools to the latest release")
+    ap.add_argument("--version", action="append", default=[], metavar="NAME=X.Y.Z", help="pin this exact version")
+    ap.add_argument("--lock", type=Path, default=LOCK)
+    args = ap.parse_args(argv)
+    versions: dict[str, str] = {}
+    for item in args.version:
+        name, _, ver = item.partition("=")
+        if not _VERSION.match(ver):
+            ap.error(f"--version {item!r}: expected NAME=X.Y.Z")
+        versions[name] = ver
+    lock = json.loads(args.lock.read_text(encoding="utf-8"))
+    unknown = [n for n in [*args.names, *versions] if n not in lock["tools"]]
+    if unknown:
+        ap.error(f"not in the lock: {', '.join(unknown)}")
+    new, errors = update(lock, args.names, versions, args.upgrade, get)
+    args.lock.write_text(json.dumps(new, indent=2) + "\n", encoding="utf-8")
+    for line in errors:
+        print(f"FAILED {line}", file=sys.stderr)
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

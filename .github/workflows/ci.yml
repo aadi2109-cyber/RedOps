@@ -94,3 +94,8 @@ jobs:
         run: |
           docker build -f Dockerfile.test -t redops-test .
           docker run --rm redops-test
+      - name: Build the CLI image and check the pinned tools are in it
+        run: |
+          docker build -t redops .
+          docker run --rm redops --help
+          docker run --rm --entrypoint ffuf redops -V

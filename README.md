@@ -10,7 +10,7 @@ Only use it against systems you are explicitly authorized to test.
 ## Requirements
 
 - Python **3.12 or 3.13** (CI runs both).
-- For real scans, the external tools you intend to use on `PATH` (`rustscan` for port scanning, with `nmap` alongside it for service and version detection, plus `httpx` (ProjectDiscovery, not the Python package), `sqlmap`, `ffuf`). Adapters report a capability as unavailable when its tool is missing; tests do not need them.
+- For real scans, the external tools you intend to use on `PATH` (`rustscan` for port scanning, with `nmap` alongside it for service and version detection, plus `httpx` (ProjectDiscovery, not the Python package), `sqlmap`, `ffuf`). Adapters report a capability as unavailable when its tool is missing; tests do not need them. `redops tools check` shows what is present and `redops tools install` installs the pinned, checksum-verified releases (see `docs/tool-install.md`); the `Dockerfile` does it for you.
 - Optional: a local Ollama server or a cloud LLM key (see Configuration).
 
 ## Install
