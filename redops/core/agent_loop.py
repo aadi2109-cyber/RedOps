@@ -59,6 +59,9 @@ class AgentLoop:
         self._failure_count = 0
         self._consecutive_failures = 0
         self._cyber_agent = None   # set via set_cyber_agent() when LLM available
+        self._workflow = None      # a workflow file the operator attached, run before the objectives
+        self._workflow_audit = None
+        self.workflow_result = None
         self._fanned_out: set[str] = set()      # objective ids whose discovered hosts were handled
         self._fanned_hosts: set[str] = set()    # hosts already scanned by a fan-out
 
@@ -67,6 +70,36 @@ class AgentLoop:
 
     def set_cyber_agent(self, cyber_agent) -> None:
         self._cyber_agent = cyber_agent
+
+    def set_workflow(self, workflow, audit=None) -> None:
+        """Run ``workflow`` (a validated redops.workflows Workflow) at the start of the engagement."""
+        self._workflow = workflow
+        self._workflow_audit = audit
+
+    async def _run_start_workflow(self, engagement, engagement_id: str, target_type: str) -> None:
+        """Run the attached workflow through the same executor and engine as every other task.
+        A failure here is recorded and reported; the engagement carries on with its objectives."""
+        from redops.core.task_executor import TaskExecutor
+        from redops.workflows.findings import StoreFindings
+        from redops.workflows.runner import WorkflowRunner
+
+        wf = self._workflow
+        log = logging.getLogger(__name__)
+        runner = WorkflowRunner(
+            TaskExecutor(self._planner, self._engine, self._memory), StoreFindings(self._memory, engagement_id),
+            engagement=engagement, target_type=target_type, engagement_id=engagement_id,
+            guard=LoopGuard(max_iterations=wf.max_runs, max_tool_calls=wf.max_runs),
+            record=self._workflow_audit, is_cancelled=lambda: self._aborted)
+        log.info("[AgentLoop] running workflow %s (at most %d capability runs)", wf.id, wf.max_runs)
+        try:
+            self.workflow_result = await runner.run(wf)
+        except Exception as exc:  # noqa: BLE001 - reported below; the objectives still run
+            log.exception("[AgentLoop] workflow %s failed", wf.id)
+            from redops.workflows.runner import WorkflowResult
+            self.workflow_result = WorkflowResult(wf.id, status="partial", stop_reason=f"{type(exc).__name__}: {exc}")
+            return
+        log.info("[AgentLoop] workflow %s: %s, %d runs, %d findings", wf.id, self.workflow_result.status,
+                 self.workflow_result.runs, len(self.workflow_result.findings))
 
     def _on_abort(self, event) -> None:
         self._aborted = True
@@ -91,6 +124,10 @@ class AgentLoop:
         engagement_id = getattr(engagement, "engagement_id", "") or getattr(engagement, "id", "")
         target = getattr(engagement, "target", None) or getattr(engagement, "name", "")
         goal_description = getattr(engagement, "goal_description", "")
+
+        if self._workflow is not None and not self._aborted:
+            await self._run_start_workflow(
+                engagement, engagement_id, str(target_type.value) if hasattr(target_type, "value") else str(target_type))
 
         # If CyberAgent is wired and available, use LLM-driven per-objective execution
         if self._cyber_agent and self._orchestrator and self._cyber_agent.is_available():

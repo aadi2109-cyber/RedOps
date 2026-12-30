@@ -30,11 +30,17 @@ from redops.core.task_contract import LLM_OPTION_KEYS, LoopGuard, TaskContractEr
 from redops.core.budget import BudgetExceeded
 from redops.kernel.facts import sanitize_untrusted
 from redops.llm.base import CompletionOptions, LLMTransportError
+from typing import TYPE_CHECKING
+
 from redops.core.context_control import get_override
+from redops.workflows.agent_tool import WorkflowTool
 from redops.llm.model_profile import (
     DEFAULT_REPLY_TOKENS, DEFAULT_SHARE, ModelProfile, effective_profile, planning_budget,
 )
 from redops.llm.tokens import count_tokens
+
+if TYPE_CHECKING:
+    from redops.kernel.ledger import Ledger
 
 logger = logging.getLogger(__name__)
 
@@ -192,6 +198,26 @@ class CyberAgent:
         self._settings = settings
         self._executor = TaskExecutor(planner, execution_engine, memory_manager)
         self._objective_log: dict[str, list[str]] = {}   # engagement id -> how its finished objectives ended
+        self._aborted: set[str] = set()                  # engagement ids the operator aborted
+        self._ledger: "Ledger | None" = None
+        self._workflows = WorkflowTool(self._executor, memory_manager, settings, audit=self._audit_emit)
+        try:
+            from redops.core.events import OPERATOR_ABORTED
+            event_bus.subscribe(OPERATOR_ABORTED, lambda e: self._aborted.add(str(getattr(e, "engagement_id", "") or "")))
+        except Exception:  # noqa: BLE001 - a bus without subscribe (tests) just means no abort signal here
+            pass
+
+    def _audit_emit(self, event: str, **fields) -> None:
+        """Write a workflow record to the audit ledger (best effort: the engine's own task records stand either way)."""
+        import os
+
+        from redops.kernel.ledger import Ledger
+        path = getattr(self._settings, "operator_log_path", None)
+        if not isinstance(path, (str, os.PathLike)):
+            return
+        if self._ledger is None:
+            self._ledger = Ledger(os.fspath(path))
+        self._ledger.emit(event, **fields)
 
     def is_available(self) -> bool:
         """True if LLM is configured and reachable for cloud calls."""
@@ -354,6 +380,35 @@ class CyberAgent:
                 report.summary = choice.get("summary", "Objective complete")
                 logger.info("[CyberAgent] Objective done: %s", report.summary)
                 break
+
+            if "workflow" in choice or "propose_workflow" in choice:
+                outcome = await self._workflows.handle(
+                    choice, engagement=engagement, target_type=target_type, engagement_id=engagement_id,
+                    target=target, guard=guard, is_cancelled=lambda: engagement_id in self._aborted)
+                feedback = outcome.feedback
+                report.tool_calls.append(outcome.tag)
+                if outcome.rejected:
+                    consecutive_failures += 1
+                    last_problem = outcome.feedback[:160]
+                    logger.warning("[CyberAgent] workflow reply not used: %s (failure %d/%d)", outcome.feedback[:160],
+                                   consecutive_failures, _MAX_CONSECUTIVE_FAILURES)
+                    if guard.stop_reason:
+                        report.summary = f"stopped: {guard.stop_reason}"
+                        break
+                    if consecutive_failures >= _MAX_CONSECUTIVE_FAILURES:
+                        break
+                    continue
+                report.iterations = iteration + 1
+                consecutive_failures = 0
+                all_findings.extend(outcome.findings)
+                recent_actions.append(outcome.feedback.splitlines()[0])
+                del recent_actions[:-3]
+                if outcome.ok:
+                    successful_runs += 1
+                if guard.stop_reason:
+                    report.summary = f"stopped: {guard.stop_reason}"
+                    break
+                continue
 
             tool_name = choice.get("tool", "")
 
@@ -633,6 +688,13 @@ class CyberAgent:
         self, goal: str, objective: str, done_when: str, context: str, target_type: str, feedback: str,
     ) -> str:
         tool_list_text, unavailable, valid_names = self._render_tools(target_type)
+        try:
+            workflows = self._workflows.block()
+        except Exception as exc:  # noqa: BLE001 - a bad workflows directory must not stop the agent
+            logger.warning("[CyberAgent] workflows not listed: %s", exc)
+            workflows = ""
+        if workflows:
+            tool_list_text = f"{tool_list_text}\n{workflows}"
         return _TOOL_PROMPT_TEMPLATE.format(
             goal=goal,
             objective_description=objective,
@@ -759,6 +821,13 @@ class CyberAgent:
             summary = obj.get("summary", "")
             if not isinstance(summary, str):
                 return None, '"summary" must be a string'
+            return obj, ""
+        chosen = [k for k in ("tool", "workflow", "propose_workflow") if obj.get(k) is not None]
+        if len(chosen) > 1:
+            return None, f'reply with only one of {", ".join(chosen)}'
+        if chosen and chosen[0] != "tool":
+            if not isinstance(obj[chosen[0]], str) or not obj[chosen[0]].strip():
+                return None, f'"{chosen[0]}" must be a non-empty string'
             return obj, ""
         tool = obj.get("tool")
         if not isinstance(tool, str) or not tool.strip():
