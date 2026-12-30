@@ -37,6 +37,9 @@ app = typer.Typer(help="RedOps Agent CLI v0.3", rich_markup_mode=None, add_compl
 workflow_app = typer.Typer(help="Workflow files: chains of capabilities with conditions and loops",
                            rich_markup_mode=None, add_completion=False)
 app.add_typer(workflow_app, name="workflow")
+tools_app = typer.Typer(help="External tool binaries: install the pinned releases and check what is present",
+                        rich_markup_mode=None, add_completion=False)
+app.add_typer(tools_app, name="tools")
 
 
 def log_line(level: str, message: str) -> None:
@@ -541,6 +544,72 @@ def workflow_reject(workflow_id: str = typer.Argument(..., help="Proposal id")) 
         log_line("FAIL", str(exc))
         raise typer.Exit(code=1) from exc
     log_line("OK", f"rejected {workflow_id}")
+
+
+@tools_app.command("check")
+def tools_check() -> None:
+    """Show each external tool: installed (and where), missing, and whether the lock pins a release for it.
+    Exit code 1 when something the lock covers is missing."""
+    from redops.toolchain import installer, lock
+
+    try:
+        pins = lock.load()
+    except lock.LockError as exc:
+        log_line("FAIL", str(exc))
+        raise typer.Exit(code=1) from exc
+    installer.ensure_tool_path()
+    plat = lock.current_platform()
+    log_line("INFO", f"bin directory: {installer.bin_dir()}   platform: {plat}")
+    missing = 0
+    for pin in pins.values():
+        found = installer.which(pin.binary)
+        if found:
+            state = f"installed   {found}"
+        elif not pin.pinned:
+            state = "missing     (no release pinned yet in the lock)"
+        elif pin.asset_for(plat) is None:
+            state = f"missing     (no release pinned for {plat}; install it with your package manager)"
+        else:
+            state = f"missing     (redops tools install {pin.name} will install {pin.version})"
+        if not found:
+            missing += 1
+        pinned = f"pinned {pin.version}" if pin.pinned else "not pinned"
+        typer.echo(f"  {pin.name:<12} {state:<62} [{pinned}]")
+    typer.echo("  Also used, installed from your OS packages: nmap, sqlmap (and rustscan, amass, nikto if you use them).")
+    if missing:
+        log_line("WARN", f"{missing} tool(s) missing; a missing tool is only listed as not run, it never stops an engagement")
+        raise typer.Exit(code=1)
+
+
+@tools_app.command("install")
+def tools_install(
+    names: list[str] = typer.Argument(None, help="Tools to install (default: every tool the lock pins)"),
+) -> None:
+    """Download the pinned release of each tool, check its SHA-256 against the lock, and install it into the bin
+    directory (~/.redops/bin, REDOPS_BIN_DIR overrides). Nothing is installed if a checksum does not match."""
+    from redops.toolchain import installer, lock
+
+    try:
+        pins = lock.load()
+    except lock.LockError as exc:
+        log_line("FAIL", str(exc))
+        raise typer.Exit(code=1) from exc
+    wanted = list(names or pins)
+    unknown = [n for n in wanted if n not in pins]
+    if unknown:
+        log_line("FAIL", f"not in the lock: {', '.join(unknown)}. Known: {', '.join(pins)}")
+        raise typer.Exit(code=2)
+    failed = 0
+    for name in wanted:
+        result = installer.install(pins[name])
+        level = {"installed": "OK", "skipped": "SKIP", "failed": "FAIL"}[result.status]
+        log_line(level, f"{name}: {result.detail}" + (f" -> {result.path}" if result.path else ""))
+        failed += result.status == "failed"
+    if any(not pins[n].pinned for n in wanted) and not names:
+        log_line("INFO", "entries that are not pinned yet are skipped on purpose: nothing is downloaded without a checksum")
+    log_line("INFO", f"add {installer.bin_dir()} to your PATH to use the tools outside RedOps (RedOps itself finds them there)")
+    if failed:
+        raise typer.Exit(code=1)
 
 
 @app.command()

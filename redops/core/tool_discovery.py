@@ -43,6 +43,8 @@ _SHEBANG_ERRORS = ("no such file or directory", "exec format error", "bad interp
 
 class ToolDiscovery:
     def scan(self) -> dict[str, ToolPresence]:
+        from redops.toolchain.installer import ensure_tool_path
+        ensure_tool_path()   # tools put there by `redops tools install` are found here and by every adapter
         results: dict[str, ToolPresence] = {}
         for tool_id, spec in KNOWN_TOOLS.items():
             # Tools with no binary (e.g. HTTP-only adapters) are always available
