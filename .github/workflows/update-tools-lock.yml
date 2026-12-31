@@ -44,6 +44,9 @@ jobs:
           branch="chore/update-tools-lock"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # The branch may already exist from an earlier run. Fetch it so --force-with-lease knows what it is replacing;
+          # without that the push is refused as "stale info".
+          git fetch origin "$branch" 2>/dev/null || true
           git checkout -B "$branch"
           git add redops/toolchain/tools.lock.json
           git commit -m "Update the pinned tool releases and checksums"
