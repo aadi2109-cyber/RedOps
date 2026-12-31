@@ -117,7 +117,7 @@ _TOOL_LIST = [
         "category": "shell",
         "tool": "exploitation",
         "description": "sqlmap — tests SQL injection on discovered web forms/params (requires gate approval)",
-        "options": '{"port": 80, "path": "/login.php", "level": 1, "risk": 1}',
+        "options": '{"port": 80, "path": "<a path WITH a parameterised form/query found above, e.g. by web_param_discovery>", "level": 1, "risk": 1, "cookie": "<optional: name=value session cookie if the path needs auth>"}',
     },
 ]
 

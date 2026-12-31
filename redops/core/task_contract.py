@@ -30,7 +30,7 @@ LLM_OPTION_KEYS: dict[str, frozenset[str]] = {
     "web_vuln_scan": frozenset({"ports", "port", "targets"}),
     "vuln_scan": frozenset({"port", "ports", "severity"}),
     "cve_correlation": frozenset({"services"}),
-    "exploitation": frozenset({"port", "path", "level", "risk"}),
+    "exploitation": frozenset({"port", "path", "level", "risk", "cookie"}),
 }
 
 # Option keys that name authority: who may be attacked, what is approved, which
@@ -98,6 +98,7 @@ _VALUE_CHECKS = {
     "ports": _ok_ports, "port": _ok_ports,
     "timing": lambda v: _ok_str(v) or _is_int(v),
     "scripts": _ok_str, "wordlist": _ok_str, "path": _ok_str, "severity": _ok_str,
+    "cookie": _ok_str,
     "level": _is_int, "risk": _is_int,
     "urls": _ok_url_list,
     "targets": _ok_dict_list(frozenset({"url", "params", "method"})),
@@ -127,7 +128,10 @@ def validate_llm_options(cap_id: str, raw) -> dict:
                     f"option {key!r} would set scope/approval/policy/limit state; "
                     "the LLM may not supply it", authority=True)
             raise TaskContractError(f"option {key!r} is not allowed for capability {cap_id!r}")
-        if not _VALUE_CHECKS[key](value):
+        check = _VALUE_CHECKS.get(key)
+        if check is None:
+            raise TaskContractError(f"option {key!r} has no value check registered")
+        if not check(value):
             raise TaskContractError(f"option {key!r} has an invalid value for capability {cap_id!r}")
         clean[key] = value
     return clean
