@@ -31,6 +31,7 @@ LLM_OPTION_KEYS: dict[str, frozenset[str]] = {
     "vuln_scan": frozenset({"port", "ports", "severity"}),
     "cve_correlation": frozenset({"services"}),
     "exploitation": frozenset({"port", "path", "level", "risk", "cookie"}),
+    "custom_request": frozenset({"port", "path", "method", "headers", "body"}),
 }
 
 # Option keys that name authority: who may be attacked, what is approved, which
@@ -94,6 +95,26 @@ def _ok_url_list(v) -> bool:
     return isinstance(v, list) and len(v) <= _MAX_ITEMS and all(_ok_str(u) for u in v)
 
 
+_MAX_HEADERS = 25
+_MAX_BODY = 32768
+
+
+def _ok_method(v) -> bool:
+    return isinstance(v, str) and v.upper() in {"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"}
+
+
+def _ok_headers(v) -> bool:
+    return (
+        isinstance(v, dict) and len(v) <= _MAX_HEADERS
+        and all(isinstance(k, str) and len(k) <= 256 and isinstance(val, str) and len(val) <= _MAX_STR
+                for k, val in v.items())
+    )
+
+
+def _ok_body(v) -> bool:
+    return isinstance(v, str) and len(v) <= _MAX_BODY
+
+
 _VALUE_CHECKS = {
     "ports": _ok_ports, "port": _ok_ports,
     "timing": lambda v: _ok_str(v) or _is_int(v),
@@ -103,6 +124,7 @@ _VALUE_CHECKS = {
     "urls": _ok_url_list,
     "targets": _ok_dict_list(frozenset({"url", "params", "method"})),
     "services": _ok_dict_list(frozenset({"service", "version", "port", "product", "cpe"})),
+    "method": _ok_method, "headers": _ok_headers, "body": _ok_body,
 }
 
 
