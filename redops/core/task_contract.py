@@ -35,6 +35,7 @@ LLM_OPTION_KEYS: dict[str, frozenset[str]] = {
     "xss_exploitation": frozenset({"port", "path", "cookie"}),
     "credential_exploitation": frozenset({"port", "path", "user_field", "pass_field"}),
     "ssrf_exploitation": frozenset({"port", "targets"}),
+    "cmdi_exploitation": frozenset({"port", "targets"}),
 }
 
 # Option keys that name authority: who may be attacked, what is approved, which

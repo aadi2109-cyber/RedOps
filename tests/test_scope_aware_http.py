@@ -24,6 +24,7 @@ from redops.adapters.scanning.owasp_checker import OwaspCheckerAdapter
 from redops.adapters.exploitation.custom_request import CustomRequestAdapter
 from redops.adapters.exploitation.credential_check import CredentialCheckAdapter
 from redops.adapters.exploitation.ssrf_probe import SsrfProbeAdapter
+from redops.adapters.exploitation.cmdi_probe import CmdiProbeAdapter
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -371,6 +372,38 @@ class TestAdapters(unittest.TestCase):
             # one of the 3 cloud-metadata payloads is tried for the 1 parameter.
             self.assertEqual(len(_Handler.seen), 3)
             self.assertTrue(all(method == "GET" and path.startswith("/fetch") for method, path, _ in _Handler.seen))
+
+    def test_cmdi_probe_never_contacts_out_of_scope_targets(self):
+        with _Fixture() as fx:
+            adapter = CmdiProbeAdapter()
+            adapter.http_client = ScopedHttpClient(_gate(
+                domains=["localhost"], cidr_ranges=["127.0.0.0/8"], allowed_ports=[fx.port],
+            ))
+            adapter.execute("127.0.0.1", {
+                "targets": [
+                    {"url": f"http://evil.example:{fx.port}/run", "params": ["cmd"], "method": "GET"},
+                ],
+            })
+            self.assertEqual(_Handler.seen, [])
+            decisions = adapter.http_client.drain_decisions()
+            self.assertTrue(any(d["decision"] == "rejected" for d in decisions))
+
+    def test_cmdi_probe_sends_marker_then_timing_payloads_to_an_in_scope_target(self):
+        with _Fixture() as fx:
+            adapter = CmdiProbeAdapter()
+            adapter.http_client = ScopedHttpClient(_gate(
+                domains=["localhost"], cidr_ranges=["127.0.0.0/8"], allowed_ports=[fx.port],
+            ))
+            adapter.execute("127.0.0.1", {
+                "targets": [
+                    {"url": f"http://127.0.0.1:{fx.port}/run", "params": ["cmd"], "method": "GET"},
+                ],
+            })
+            # The real test server's static body never reflects the marker and
+            # never actually sleeps, so every probe (5 marker + 1 baseline +
+            # 5 timing) runs and none confirms.
+            self.assertEqual(len(_Handler.seen), 11)
+            self.assertTrue(all(method == "GET" and path.startswith("/run") for method, path, _ in _Handler.seen))
 
 
 class _OneAdapterRegistry:
