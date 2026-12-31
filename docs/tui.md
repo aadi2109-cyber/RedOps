@@ -29,6 +29,17 @@ your current directory, so relative scope files and data paths behave as they do
 | 4 | **Audit** | ledger verification result, audit writer health, approval records |
 | 5 | **Findings** | issues to work on (reported first, passive candidates labelled `UNCONFIRMED`) or attack-surface facts (`tab` switches), the selected finding's location, provenance, how to look again and evidence, and what was not covered; `e` writes `report.md`, `findings.json` and `summary.json` (see `docs/handoff-report.md`), `r` refreshes |
 
+The Cockpit also handles two things while a run is going: `b` changes the context size (see `docs/context-management.md`),
+and when the model proposes a workflow (`workflow_proposals_enabled`), the proposal appears with its hash and `p` installs
+it or `x` rejects it. The run keeps going either way; the decision applies to the file shown, is audited, and the model
+is told the outcome (`docs/workflows.md`, "Proposals"). `redops start` asks the same question on the terminal.
+
+The **new-engagement form** (Scope page, `n`) has, besides target, scope file and context size, three optional fields:
+**Workflow file** (a path, run at the start of the engagement), **Workflow options** (`NAME=VALUE` pairs separated by spaces, for
+options that file declares) and **Knowledge packs** (names, comma-separated). The form lists the installed workflows and
+packs. A bad file, option or pack name is refused with the reason before a plan is built, and the plan modal shows
+them, with the digest covering them, so `y` confirms exactly what will run.
+
 Starting a run always goes through the **plan modal**: the preflight plan (scope, hosts and ports,
 phases, active/passive, gates, LLM budget, audit policy, digest) is shown before anything is sent.
 `y` confirms exactly that plan, `esc` cancels and nothing runs. If the target is out of scope the

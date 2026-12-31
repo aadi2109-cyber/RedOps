@@ -1,6 +1,6 @@
 # Installing the external tools
 
-RedOps drives external binaries (`httpx`, `subfinder`, `dnsx`, `nuclei`, `ffuf`, ...). A tool that is missing is
+RedOps drives external binaries (`rustscan`, `httpx`, `subfinder`, `dnsx`, `nuclei`, `ffuf`, ...). A tool that is missing is
 listed as "not run" in the report and never stops an engagement, but the capability it provides does not run.
 
 Nothing is downloaded when you `pip install` RedOps. You (or the Dockerfile) install tools on purpose:
@@ -28,7 +28,14 @@ The bin directory is `~/.redops/bin` (`REDOPS_BIN_DIR` overrides). RedOps puts i
 processes, so discovery and every adapter find the tools there. Add it to your shell `PATH` to use them yourself.
 
 `nmap` and `sqlmap` have no pinned release and come from your OS packages (the Dockerfile installs them with apt);
-so do `rustscan`, `amass` and `nikto` if you use them.
+so does `nikto` if you use it. Every other tool RedOps has an adapter for is pinned: `rustscan`, `amass` (held at 4.2.0,
+the last release whose command line the adapter supports; 5.x is a rewrite), `ffuf`, `httpx`, `subfinder`, `dnsx`,
+`nuclei`, `naabu`, `katana`, `gobuster` and `gau`. `feroxbuster` has no adapter because its releases publish no checksum
+file, so a download could not be verified.
+
+Some projects publish checksums under their own file names, so `update_tools_lock.py` cannot find them by itself
+(`rustscan`, `amass`, `naabu`, `katana`, `gobuster`, `gau`). Those pins were checked by hand against the project's
+published checksums, and the script's header says how; re-pin them the same way.
 
 ## Docker
 

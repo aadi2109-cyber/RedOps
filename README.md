@@ -10,7 +10,7 @@ Only use it against systems you are explicitly authorized to test.
 ## Requirements
 
 - Python **3.12 or 3.13** (CI runs both).
-- For real scans, the external tools you intend to use on `PATH` (`rustscan` for port scanning, with `nmap` alongside it for service and version detection, plus `httpx` (ProjectDiscovery, not the Python package), `sqlmap`, `ffuf`). Adapters report a capability as unavailable when its tool is missing; tests do not need them. `redops tools check` shows what is present and `redops tools install` installs the pinned, checksum-verified releases (see `docs/tool-install.md`); the `Dockerfile` does it for you. To add your own tools and workflows as YAML files, see `docs/extensibility.md`.
+- For real scans, the external tools you intend to use on `PATH` (`rustscan` for port scanning, with `nmap` alongside it for service and version detection, plus `httpx` (ProjectDiscovery, not the Python package), `sqlmap`, `ffuf`; `naabu`, `gobuster`, `gau` and `katana` are optional alternates). Adapters report a capability as unavailable when its tool is missing; tests do not need them. `redops tools check` shows what is present and `redops tools install` installs the pinned, checksum-verified releases (see `docs/tool-install.md`); the `Dockerfile` does it for you. To add your own tools and workflows as YAML files, see `docs/extensibility.md`.
 - Optional: a local Ollama server or a cloud LLM key (see Configuration).
 
 ## Install
@@ -39,9 +39,13 @@ redops db-status                                         # stores, schema versio
 redops start --target app.example --scope scope.yaml --no-llm   # no model is called (docs/no-llm-mode.md)
 redops report --engagement-id eng-1a2b3c4d               # report.md + findings.json (docs/handoff-report.md)
 redops tui                                               # operator TUI (needs Bun; see docs/tui.md)
+redops start --target app.example --scope scope.yaml --workflow my.yaml --workflow-option web_ports=80,8080   # a workflow file (docs/workflows.md)
+redops start --target app.example --scope scope.yaml --knowledge error-based-sqli   # notes for the model (docs/knowledge-packs.md)
+redops workflow list|validate|proposals|approve|reject   # workflow files and model proposals
+redops knowledge list|show|import                        # knowledge packs
 ```
 
-`start` refuses to run active probes without confirmation (`--yes` or an interactive prompt). A run with partial, failed, cancelled or degraded parts is reported as `INCOMPLETE`, never as complete. Each run writes `engagements/<id>/report.md` (for a person picking the work up, with a **Not covered** list), `findings.json` and `summary.json`. More: `docs/handoff-report.md`, `docs/no-llm-mode.md`, `docs/operator-view.md`, `docs/persistence.md`, `docs/llm-budget.md`, `docs/audit-ledger.md`.
+`start` refuses to run active probes without confirmation (`--yes` or an interactive prompt). A run with partial, failed, cancelled or degraded parts is reported as `INCOMPLETE`, never as complete. Each run writes `engagements/<id>/report.md` (for a person picking the work up, with a **Not covered** list), `findings.json` and `summary.json`. Findings the model suggests are listed apart, as unconfirmed, and only when they cite tool-confirmed findings (`docs/finding-suggestions.md`). More: `docs/extensibility.md`, `docs/handoff-report.md`, `docs/no-llm-mode.md`, `docs/operator-view.md`, `docs/persistence.md`, `docs/llm-budget.md`, `docs/audit-ledger.md`.
 
 ## Test and check
 
