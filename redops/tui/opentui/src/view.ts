@@ -116,6 +116,16 @@ export interface Question {
   target: string
 }
 
+/** A workflow the model proposed during the run: it cannot run until the operator installs it. */
+export interface Proposal {
+  proposal_id: string
+  name: string
+  sha256: string
+  max_runs: number
+  capabilities: string[]
+  agents: number
+}
+
 /** Keys the Cockpit uses for each answer. ``s`` without ctrl (ctrl+s is steer). */
 export const QUESTION_KEYS: Array<[string, string]> = [["w", "wait"], ["i", "import_har"], ["s", "skip"], ["a", "abort"]]
 
@@ -140,6 +150,7 @@ export interface Snapshot {
   investigations: Array<{ finding: string; playbook: string; status: string; steps: string; awaiting: string }>
   gates: Array<{ phase: string; reason: string }>
   questions?: Question[]
+  proposals?: Proposal[]
   tasks: Array<{ capability: string; label: string; kind: string; findings: string; ops: string; detail: string }>
   counts: Record<string, number>
   status_lines: string[]

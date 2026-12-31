@@ -96,8 +96,10 @@ def summarize(result: WorkflowResult) -> str:
 
 
 class WorkflowTool:
-    def __init__(self, executor, memory, settings, audit: Callable[..., Any] | None = None) -> None:
+    def __init__(self, executor, memory, settings, audit: Callable[..., Any] | None = None,
+                 on_proposed: Callable[[wf_registry.Proposal], None] | None = None) -> None:
         self._executor = executor
+        self._on_proposed = on_proposed
         self._memory = memory
         self._settings = settings
         self._audit = audit
@@ -142,9 +144,28 @@ class WorkflowTool:
                            "Fix it and propose again, or continue with the tools.", "workflow:proposal-invalid",
                            rejected=True)
         self._proposed[engagement_id] = self._proposed.get(engagement_id, 0) + 1
+        if self._on_proposed is not None:
+            try:                       # tells the operator now; the answer (if any) is read back from the registry
+                self._on_proposed(prop)
+            except Exception:  # noqa: BLE001 - the proposal is saved either way
+                logger.warning("proposal %s: the operator could not be asked", prop.id, exc_info=True)
+            state = self._state(prop.id)
+            if state == "installed":
+                return Outcome(f"Workflow {prop.id!r} was proposed and the operator approved it: it is installed "
+                               "and you may call it from your next action.", "workflow:approved")
+            if state == "rejected":
+                return Outcome(f"Workflow {prop.id!r} was proposed and the operator rejected it. Continue with the "
+                               "tools and workflows that are available.", "workflow:rejected")
         return Outcome(f"Workflow {prop.id!r} was saved as a proposal (at most {prop.workflow.max_runs} runs). "  # type: ignore[union-attr]
                        f"It cannot run until the operator approves it (redops workflow approve {prop.id}). "
                        "Continue with the tools and workflows that are available now.", "workflow:proposed")
+
+    @staticmethod
+    def _state(pid: str) -> str:
+        """installed | rejected | pending: what became of a proposal after the operator was asked."""
+        if pid in wf_registry.load_registry().workflows:
+            return "installed"
+        return "pending" if (wf_registry.proposals_dir() / f"{pid}.yaml").exists() else "rejected"
 
     # ── running ────────────────────────────────────────────────────────────
     async def _run(self, workflow_id: Any, options: Any, engagement, target_type, engagement_id: str, target: str,

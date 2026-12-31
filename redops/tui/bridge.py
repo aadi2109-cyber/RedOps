@@ -99,6 +99,9 @@ def describe_event(event, objectives: dict[str, str] | None = None) -> tuple[str
     if t == E.CAPTURE_SILENT:
         return "ASK:PENDING", "gate", (f"{p.get('capability', '?')} capture silent ({p.get('reason', '?')}): "
                                        f"{p.get('detail', '')}").strip()
+    if t == E.WORKFLOW_PROPOSED:
+        return "WORKFLOW:PENDING", "gate", (f"model proposed workflow {p.get('proposal_id', '?')} "
+                                            f"(at most {p.get('max_runs', '?')} runs): awaiting your decision")
     if t == E.OPERATOR_ANSWERED:
         value = f" ({p['value']})" if p.get("value") else ""
         return "ASK:ANSWERED", "operator", f"{p.get('choice', '?')}{value} by {p.get('actor', 'operator')}"
@@ -417,6 +420,7 @@ class Bridge:
                                if r[1] and r[1] != "None"],
             "gates": [{"phase": g.phase, "reason": g.reason} for g in self.gates.pending(engagement_id)],
             "questions": self._questions(engagement_id),
+            "proposals": self._proposals(engagement_id),
             "live": run is not None,
         }
         meta = self._meta(engagement_id)
@@ -481,6 +485,24 @@ class Bridge:
             raise ValueError("no question is pending: the engagement is not running in this session")
         ans = orch.answer_question(question_id, choice, value, actor=ACTOR)
         return ans.to_dict()
+
+    def m_proposal_decide(self, engagement_id: str, proposal_id: str, approve: bool, sha256: str = "") -> dict:
+        """Operator decision on a workflow the model proposed during a run: install it (the model can call it from
+        its next action) or reject it. ``sha256`` is the hash of the file the operator was shown; if the file
+        changed since, nothing is installed."""
+        from redops.kernel.ledger import Ledger
+        from redops.workflows import registry as wf_registry
+        from redops.workflows.loader import WorkflowError
+
+        audit = Ledger(_settings().operator_log_path).emit
+        try:
+            if approve:
+                wf_registry.approve(proposal_id, actor=ACTOR, audit=audit, expect_sha256=str(sha256 or ""))
+            else:
+                wf_registry.reject(proposal_id, actor=ACTOR, audit=audit)
+        except WorkflowError as exc:
+            raise ValueError(str(exc)) from exc
+        return {"proposal_id": proposal_id, "decision": "approved" if approve else "rejected", "actor": ACTOR}
 
     def m_cancel(self, engagement_id: str) -> dict:
         run = self.runs.get(engagement_id)
@@ -569,6 +591,7 @@ class Bridge:
                 engagement_id=run.engagement_id, confirmation=confirmation, state=run.state,
                 gate_handler=lambda e, orch: self._on_gate(run, e, orch),
                 question_handler=lambda e, orch: self._on_question(run, e, orch),
+                proposal_handler=lambda e: self._on_proposal(run, e),
                 event_printer=lambda e: self._on_event(run, e),
             )
             outcome, reasons = verdict(summary, run.state)
@@ -602,6 +625,26 @@ class Bridge:
         with self._lock:
             self._orchestrators[run.engagement_id] = orchestrator
         self.write({"push": "question", "data": {"engagement_id": run.engagement_id, **(event.payload or {})}})
+
+    def _on_proposal(self, run: Run, event) -> None:
+        """The model proposed a workflow. The run does not wait: the proposal is pushed to the cockpit and
+        decided with ``m_proposal_decide`` (or later with ``redops workflow approve``)."""
+        self.write({"push": "proposal", "data": {"engagement_id": run.engagement_id, **(event.payload or {})}})
+
+    def _proposals(self, engagement_id: str) -> list[dict]:
+        """Workflows the model proposed in this engagement that are still waiting for the operator."""
+        from redops.workflows import registry as wf_registry
+        rows = []
+        for prop in wf_registry.list_proposals():
+            if prop.engagement_id != engagement_id or prop.workflow is None:
+                continue
+            from redops.workflows.model import Agent, Step, walk
+            steps = list(walk(prop.workflow.steps))
+            rows.append({"proposal_id": prop.id, "name": prop.workflow.name, "sha256": prop.workflow.sha256,
+                         "max_runs": prop.workflow.max_runs,
+                         "capabilities": sorted({n.capability for n in steps if isinstance(n, Step)}),
+                         "agents": sum(1 for n in steps if isinstance(n, Agent))})
+        return rows
 
     def _questions(self, engagement_id: str) -> list[dict]:
         orch = self._orchestrators.get(engagement_id)

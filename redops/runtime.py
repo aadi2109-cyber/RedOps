@@ -16,7 +16,8 @@ from uuid import uuid4
 
 from redops.config import get_settings
 from redops.core.event_bus import EventBus
-from redops.core.events import ALL_EVENT_TYPES, CAPTURE_SILENT, GATE_REQUIRED, OPERATOR_ABORTED, Event
+from redops.core.events import (ALL_EVENT_TYPES, CAPTURE_SILENT, GATE_REQUIRED, OPERATOR_ABORTED,
+                                WORKFLOW_PROPOSED, Event)
 from redops.core.scope_gate import ScopeGate
 from redops.core.target import detect_target_type
 from redops.models import Engagement, EngagementRecord, FindingRecord, PhaseExecutionRecord, database, initialize_database
@@ -27,6 +28,8 @@ from redops.runbooks.library import get_runbook
 EventHandler = Callable[[Event], None]
 GateHandler = Callable[[Event, RedOpsOrchestrator], None]
 QuestionHandler = Callable[[Event, RedOpsOrchestrator], None]
+# Asked when the model proposes a workflow. Optional: without one the proposal just waits for `redops workflow approve`.
+ProposalHandler = Callable[[Event], None]
 
 UNATTENDED_ACTOR = "unattended (no question handler)"
 
@@ -57,6 +60,7 @@ def run_engagement(
     engagement_id: str | None = None,
     gate_handler: GateHandler,
     question_handler: QuestionHandler | None = None,
+    proposal_handler: ProposalHandler | None = None,
     event_printer: EventHandler | None = None,
     write_report: bool = True,
     confirmation=None,
@@ -132,6 +136,8 @@ def run_engagement(
     event_bus.subscribe(GATE_REQUIRED, lambda e: gate_handler(e, orchestrator))
     ask = question_handler or _unattended_question
     event_bus.subscribe(CAPTURE_SILENT, lambda e: ask(e, orchestrator))
+    if proposal_handler is not None:
+        event_bus.subscribe(WORKFLOW_PROPOSED, proposal_handler)
 
     agent_loop = AgentLoop(
         planner=orchestrator.planner,

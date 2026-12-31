@@ -139,12 +139,18 @@ def get_proposal(pid: str) -> Proposal:
     raise WorkflowError(f"no proposal with id {pid!r}")
 
 
-def approve(pid: str, *, actor: str = "operator", audit: Audit | None = None) -> Workflow:
+def approve(pid: str, *, actor: str = "operator", audit: Audit | None = None,
+            expect_sha256: str = "") -> Workflow:
     """Install a pending proposal. The file is validated again as it is on disk now, and the hash that
-    was approved is recorded; an edit made after it was proposed is allowed but is recorded as such."""
+    was approved is recorded; an edit made after it was proposed is allowed but is recorded as such.
+
+    ``expect_sha256``: the hash of the file the operator was shown. If the file on disk is no longer that one
+    (it changed while the operator was deciding), nothing is installed."""
     prop = get_proposal(pid)
     if prop.workflow is None:
         raise WorkflowError(f"the proposal no longer validates: {prop.error}")
+    if expect_sha256 and prop.workflow.sha256 != expect_sha256:
+        raise WorkflowError(f"the file for {pid!r} changed after it was shown to you; review it again")
     target = workflows_dir() / f"{pid}.yaml"
     if target.exists() or pid in load_registry().workflows:
         raise WorkflowError(f"a workflow with id {pid!r} is already installed")
