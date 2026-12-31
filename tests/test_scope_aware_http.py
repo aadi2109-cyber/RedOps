@@ -23,6 +23,7 @@ from redops.adapters.scanning.form_crawler import FormCrawlerAdapter
 from redops.adapters.scanning.owasp_checker import OwaspCheckerAdapter
 from redops.adapters.exploitation.custom_request import CustomRequestAdapter
 from redops.adapters.exploitation.credential_check import CredentialCheckAdapter
+from redops.adapters.exploitation.ssrf_probe import SsrfProbeAdapter
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -339,6 +340,37 @@ class TestAdapters(unittest.TestCase):
             # every one of the 10 default-credential attempts count as failures (no hit).
             self.assertEqual(len(_Handler.seen), 11)
             self.assertTrue(all(method == "POST" and path == "/login" for method, path, _ in _Handler.seen))
+
+    def test_ssrf_probe_never_contacts_out_of_scope_targets(self):
+        with _Fixture() as fx:
+            adapter = SsrfProbeAdapter()
+            adapter.http_client = ScopedHttpClient(_gate(
+                domains=["localhost"], cidr_ranges=["127.0.0.0/8"], allowed_ports=[fx.port],
+            ))
+            adapter.execute("127.0.0.1", {
+                "targets": [
+                    {"url": f"http://evil.example:{fx.port}/fetch", "params": ["url"], "method": "GET"},
+                ],
+            })
+            self.assertEqual(_Handler.seen, [])
+            decisions = adapter.http_client.drain_decisions()
+            self.assertTrue(any(d["decision"] == "rejected" for d in decisions))
+
+    def test_ssrf_probe_sends_every_payload_to_an_in_scope_target(self):
+        with _Fixture() as fx:
+            adapter = SsrfProbeAdapter()
+            adapter.http_client = ScopedHttpClient(_gate(
+                domains=["localhost"], cidr_ranges=["127.0.0.0/8"], allowed_ports=[fx.port],
+            ))
+            adapter.execute("127.0.0.1", {
+                "targets": [
+                    {"url": f"http://127.0.0.1:{fx.port}/fetch", "params": ["url"], "method": "GET"},
+                ],
+            })
+            # The real test server's static body has no metadata markers, so every
+            # one of the 3 cloud-metadata payloads is tried for the 1 parameter.
+            self.assertEqual(len(_Handler.seen), 3)
+            self.assertTrue(all(method == "GET" and path.startswith("/fetch") for method, path, _ in _Handler.seen))
 
 
 class _OneAdapterRegistry:
