@@ -68,7 +68,7 @@ def test_valid_manifest_parses_and_risk_defaults_to_high():
     ({"command": ["demo", "{scope}"]}, "not available"),
     ({"command": ["demo", "{options.ports}"]}, "not declared"),
     ({"options": {"nonsense": {}}}, "accepts"),
-    ({"output": {"format": "xml", "finding": {"type": "a", "target": "b", "title": "c"}}}, "not supported"),
+    ({"output": {"format": "yaml", "finding": {"type": "a", "target": "b", "title": "c"}}}, "not supported"),
     ({"output": {"format": "lines", "file": True,
                  "finding": {"type": "a", "target": "b", "title": "c"}}}, "output_file"),
     ({"output": {"format": "lines", "finding": {"type": "a", "target": "b"}}}, "title"),

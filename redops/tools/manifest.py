@@ -18,22 +18,32 @@ from redops.tools.template import Template, TemplateError, compile_template
 
 SCHEMA_VERSION = 1
 RISK_LEVELS = ("LOW", "MEDIUM", "HIGH", "CRITICAL")
-OUTPUT_FORMATS = ("lines", "jsonl", "json")
-_FILE_SUFFIX = {"lines": ".txt", "jsonl": ".jsonl", "json": ".json"}
+OUTPUT_FORMATS = ("lines", "jsonl", "json", "regex", "xml")
+_FILE_SUFFIX = {"lines": ".txt", "jsonl": ".jsonl", "json": ".json", "regex": ".txt", "xml": ".xml"}
 _ID_RE = re.compile(r"^[a-z][a-z0-9_]{1,40}$")
 _BINARY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")     # a bare name found on PATH
 _OPTION_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 _SEVERITIES = ("critical", "high", "medium", "low", "info")
-_COMMAND_ROOTS = ("target", "output_file", "options")
+_COMMAND_ROOTS = ("target", "output_file", "options", "files")
 _MAX_COMMAND_ITEMS = 60
+MAX_STEPS = 6
+MAX_FILES = 8
+MAX_PATTERN = 500
+_MAX_FILE_CONTENT = 64 * 1024
+_FILE_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,30}$")
+_RECORDS_RE = re.compile(r"^[A-Za-z_][\w-]*(/[A-Za-z_][\w-]*){0,8}$")      # tags below the root, no wildcards
+# A group that is itself repeated, such as (a+)+ or (.*)*: the classic way a regex takes exponential time.
+_NESTED_REPEAT_RE = re.compile(r"\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)\s*(?:[+*]|\{\d*,\d*\})")
 
 _TOP_KEYS = {
     "schema", "id", "capability", "description", "binary", "version_flag", "python_tool", "risk", "phase",
     "timeout_seconds", "priority", "input_types", "output_schema", "requires_network", "options", "command",
-    "output",
+    "output", "steps", "files", "also_requires",
 }
+_STEP_KEYS = {"command", "timeout_seconds"}
+_FILE_KEYS = {"content"}
 _OPTION_KEYS = {"default", "pattern", "allow_dash"}
-_OUTPUT_KEYS = {"format", "file", "hash_of", "finding"}
+_OUTPUT_KEYS = {"format", "file", "hash_of", "finding", "pattern", "records", "from"}
 _FINDING_KEYS = {"type", "target", "title", "description", "severity", "cvss_score", "evidence"}
 
 
@@ -56,6 +66,18 @@ class CommandItem:
     @property
     def optional_group(self) -> bool:
         return len(self.templates) > 1
+
+
+@dataclass(frozen=True)
+class Step:
+    command: tuple[CommandItem, ...]
+    timeout_seconds: int | None = None   # per step; the manifest's timeout_seconds when absent
+
+
+@dataclass(frozen=True)
+class FileSpec:
+    name: str
+    content: Template | None = None      # written before the first step; empty = a path a tool writes to
 
 
 @dataclass(frozen=True)
@@ -92,6 +114,12 @@ class ToolManifest:
     finding: FindingSpec
     source: str = ""
     builtin: bool = False
+    steps: tuple[Step, ...] = ()
+    files: tuple[FileSpec, ...] = ()
+    also_requires: tuple[str, ...] = ()
+    output_from: str = ""                # a declared file to read the output from; empty = stdout (or {output_file})
+    pattern: re.Pattern | None = None    # format regex
+    records: str = ""                    # format xml: the tag path of one record, below the root
 
 
 def _fail(source: str, message: str) -> NoReturn:
@@ -164,9 +192,22 @@ def parse_manifest(data, source: str, *, builtin: bool = False) -> ToolManifest:
     if not all(isinstance(v, str) for v in input_types):
         _fail(source, "'input_types' must be a list of text")
 
+    also = _expect(source, data, "also_requires", list, default=[])
+    if not all(isinstance(b, str) and _BINARY_RE.match(b) for b in also) or len(also) > 4:
+        _fail(source, "'also_requires' must be up to 4 bare program names")
     options = _parse_options(source, data, capability)
-    command = _parse_command(source, data, binary, options)
-    uses_file = any("output_file" in t.paths() for item in command for t in item.templates)
+    files = _parse_files(source, data, options)
+    names = {f.name for f in files}
+    binaries = [binary, *also]
+    if ("command" in data) == ("steps" in data):
+        _fail(source, "give exactly one of 'command' (one command) or 'steps' (several, run in order)")
+    steps: tuple[Step, ...]
+    if "command" in data:
+        steps = (Step(_parse_command(source, data["command"], binaries[:1], options, names, "'command'")),)
+    else:
+        steps = _parse_steps(source, data["steps"], binaries, options, names, timeout)
+    command = steps[0].command
+    uses_file = any("output_file" in t.paths() for step in steps for item in step.command for t in item.templates)
 
     out = _expect(source, data, "output", dict, required=True)
     _unknown(source, out, _OUTPUT_KEYS, " in 'output'")
@@ -176,6 +217,17 @@ def parse_manifest(data, source: str, *, builtin: bool = False) -> ToolManifest:
     has_file = _expect(source, out, "file", bool, default=False)
     if has_file != uses_file:
         _fail(source, "output 'file: true' and a {output_file} placeholder in 'command' go together")
+    output_from = _expect(source, out, "from", str, default="")
+    if output_from == "stdout":
+        output_from = ""
+    elif output_from and (has_file or output_from not in names):
+        _fail(source, "output 'from' must be 'stdout' or a file declared under 'files' (and not combined with 'file: true')")
+    pattern = _parse_pattern(source, out, fmt)
+    records = _expect(source, out, "records", str, default="")
+    if fmt == "xml" and not _RECORDS_RE.match(records):
+        _fail(source, "output format 'xml' needs 'records': the tag path of one record below the root, such as host/ports/port")
+    if fmt != "xml" and records:
+        _fail(source, "output 'records' is only for format xml")
     hash_of = _expect(source, out, "hash_of", str, default="record")
     if hash_of not in ("record", "evidence"):
         _fail(source, "output 'hash_of' must be 'record' or 'evidence'")
@@ -189,8 +241,75 @@ def parse_manifest(data, source: str, *, builtin: bool = False) -> ToolManifest:
         output_schema=str(_expect(source, data, "output_schema", str, default="")),
         requires_network=_expect(source, data, "requires_network", bool, default=True),
         options=options, command=command, output_format=fmt, output_file=has_file, hash_of=hash_of,
-        finding=finding, source=source, builtin=builtin,
+        finding=finding, source=source, builtin=builtin, steps=steps, files=files, also_requires=tuple(also),
+        output_from=output_from, pattern=pattern, records=records,
     )
+
+
+def _parse_files(source: str, data: dict, options: dict[str, OptionSpec]) -> tuple[FileSpec, ...]:
+    raw = _expect(source, data, "files", dict, default={})
+    if len(raw) > MAX_FILES:
+        _fail(source, f"'files' may declare at most {MAX_FILES} files")
+    files = []
+    for name, spec in raw.items():
+        if not isinstance(name, str) or not _FILE_NAME_RE.match(name):
+            _fail(source, f"file name {name!r} is not valid (lower-case letters, digits, underscores)")
+        spec = {} if spec is None else spec
+        if not isinstance(spec, dict):
+            _fail(source, f"file {name!r} must be a mapping")
+        _unknown(source, spec, _FILE_KEYS, f" in file {name!r}")
+        content = None
+        if spec.get("content") is not None:
+            text = spec["content"]
+            if not isinstance(text, str) or len(text) > _MAX_FILE_CONTENT:
+                _fail(source, f"file {name!r} 'content' must be text of at most {_MAX_FILE_CONTENT} characters")
+            content = _template(source, text, f"file {name!r} content")
+            for path in content.paths():
+                root, _, rest = path.partition(".")
+                if root not in ("target", "options") or path == "$":
+                    _fail(source, f"file {name!r} content: {path!r} is not available (use target, options)")
+                if root == "options" and rest not in options:
+                    _fail(source, f"file {name!r} content: option {rest!r} is not declared under 'options'")
+        files.append(FileSpec(name, content))
+    return tuple(files)
+
+
+def _parse_steps(source: str, raw, binaries: list[str], options: dict[str, OptionSpec], files: set[str],
+                 default_timeout: int) -> tuple[Step, ...]:
+    if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_STEPS:
+        _fail(source, f"'steps' must be a list of 1 to {MAX_STEPS} steps")
+    steps = []
+    for i, entry in enumerate(raw):
+        if not isinstance(entry, dict):
+            _fail(source, f"step {i} must be a mapping with a 'command'")
+        _unknown(source, entry, _STEP_KEYS, f" in step {i}")
+        if "command" not in entry:
+            _fail(source, f"step {i} needs a 'command'")
+        timeout = entry.get("timeout_seconds")
+        if timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, int) or not 1 <= timeout <= 3600):
+            _fail(source, f"step {i} 'timeout_seconds' must be between 1 and 3600")
+        steps.append(Step(_parse_command(source, entry["command"], binaries, options, files, f"'steps[{i}].command'"),
+                          timeout))
+    return tuple(steps)
+
+
+def _parse_pattern(source: str, out: dict, fmt: str) -> re.Pattern | None:
+    text = out.get("pattern")
+    if fmt != "regex":
+        if text is not None:
+            _fail(source, "output 'pattern' is only for format regex")
+        return None
+    if not isinstance(text, str) or not text or len(text) > MAX_PATTERN:
+        _fail(source, f"output format 'regex' needs a 'pattern' of at most {MAX_PATTERN} characters")
+    if _NESTED_REPEAT_RE.search(text):
+        _fail(source, "output 'pattern' repeats a group that already repeats (such as (a+)+); that can take exponential time")
+    try:
+        compiled = re.compile(text)
+    except re.error as exc:
+        _fail(source, f"output 'pattern' is not a valid regular expression: {exc}")
+    if not compiled.groupindex:
+        _fail(source, "output 'pattern' needs at least one named group, such as (?P<path>\\S+)")
+    return compiled
 
 
 def _parse_options(source: str, data: dict, capability: str) -> dict[str, OptionSpec]:
@@ -216,12 +335,12 @@ def _parse_options(source: str, data: dict, capability: str) -> dict[str, Option
     return options
 
 
-def _parse_command(source: str, data: dict, binary: str, options: dict[str, OptionSpec]) -> tuple[CommandItem, ...]:
-    raw = _expect(source, data, "command", list, required=True)
-    if not raw or len(raw) > _MAX_COMMAND_ITEMS:
-        _fail(source, f"'command' must have between 1 and {_MAX_COMMAND_ITEMS} items")
-    if raw[0] != binary:
-        _fail(source, "the first 'command' item must be the 'binary' name, written out")
+def _parse_command(source: str, raw, binaries: list[str], options: dict[str, OptionSpec], files: set[str],
+                   where: str = "'command'") -> tuple[CommandItem, ...]:
+    if not isinstance(raw, list) or not raw or len(raw) > _MAX_COMMAND_ITEMS:
+        _fail(source, f"{where} must be a list of between 1 and {_MAX_COMMAND_ITEMS} items")
+    if raw[0] not in binaries:
+        _fail(source, f"the first {where} item must be the 'binary' name (or one of 'also_requires'), written out")
     items = []
     for index, entry in enumerate(raw):
         group = entry if isinstance(entry, list) else [entry]
@@ -236,6 +355,8 @@ def _parse_command(source: str, data: dict, binary: str, options: dict[str, Opti
                                   f"(use {', '.join(_COMMAND_ROOTS)})")
                 if root == "options" and rest not in options:
                     _fail(source, f"'command' item {index}: option {rest!r} is not declared under 'options'")
+                if root == "files" and rest not in files:
+                    _fail(source, f"'command' item {index}: file {rest!r} is not declared under 'files'")
         if len(templates) > 1 and not any(p.startswith("options.") for t in templates for p in t.paths()):
             _fail(source, f"'command' item {index}: an optional group must use at least one option")
         items.append(CommandItem(templates))
