@@ -29,6 +29,18 @@ collection engine; there is no plain ``-o <file>`` flag, so it exits immediately
 defined: -o"). ``AmassAdapter`` targets the old v3/v4 CLI, so the entry is intentionally pinned to v4.2.0 (the
 last v4 release) rather than latest, verified by hand against the project's own ``amass_checksums.txt``. Re-pin
 to v5 only after ``AmassAdapter`` is rewritten for the new engine-based CLI.
+
+NOTE on ``naabu`` and ``katana``: both ProjectDiscovery tools, but each uses yet another checksum
+filename template -- ``<name>-checksums.txt`` for naabu, ``<name>-<version>-checksums.txt`` for
+katana (neither is ``<name>_<version>_checksums.txt``), so ``pin_tool()`` cannot pin either
+automatically. Verified by hand against those files instead.
+
+NOTE on ``feroxbuster``: deliberately not in this lock file. Its GitHub releases publish no
+checksum file at all (no combined checksums file, no per-asset ``.sha256``, nothing), and its
+Linux release has no arm64 build. Without a second, independent source to verify a download
+against, pinning it here would mean trusting the raw download as-is, which defeats the point of
+this file. Pin it only once the project publishes verifiable checksums, or build it from source
+with ``cargo install feroxbuster`` (verified via Cargo's own package signing) instead.
 """
 from __future__ import annotations
 
