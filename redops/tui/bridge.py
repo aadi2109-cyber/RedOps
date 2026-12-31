@@ -221,6 +221,8 @@ class Run:
     scope_denials: int = 0
     objectives: dict[str, str] = field(default_factory=dict)   # objective id -> description
     context_budget: int | None = None  # tokens the operator chose at plan time (None = automatic)
+    workflow: Any = None               # the validated workflow file the operator attached (None = none)
+    knowledge: list[str] = field(default_factory=list)   # knowledge packs the operator chose
 
 
 class Bridge:
@@ -237,6 +239,8 @@ class Bridge:
         self._lock = threading.RLock()
         self._schema_ready = False
         self._schema_lock = threading.Lock()
+        import os
+        self._base_knowledge = os.environ.get("REDOPS_KNOWLEDGE_PACKS")   # what the process was started with
 
     def _ensure_schema(self) -> None:
         """Migrate the stores once, before any reader or run touches them. The UI polls from
@@ -305,6 +309,55 @@ class Bridge:
         from redops.llm.model_profile import context_limits
         return context_limits(_settings()).to_dict()
 
+    def m_extensions(self) -> dict:
+        """What the new-run form can offer: installed workflows and the knowledge packs that load."""
+        from redops.knowledge.packs import discover
+        from redops.workflows import registry as wf_registry
+
+        wfs = wf_registry.load_registry()
+        cat = discover()
+        return {"workflows": [{"id": w.id, "name": w.name, "source": w.source} for w in wfs.workflows.values()],
+                "workflow_errors": [msg for _, msg in wfs.errors],
+                "knowledge": sorted(cat.packs), "knowledge_errors": list(cat.errors)}
+
+    @staticmethod
+    def _bind_workflow(path: str, options: list[str] | str | None):
+        """The workflow file named in the form, validated and bound to its NAME=VALUE options (None = none)."""
+        from redops.workflows.loader import WorkflowError, load_file
+        from redops.workflows.options import OptionError, bind, parse_assignments
+
+        pairs = options.split() if isinstance(options, str) else [str(o) for o in (options or [])]
+        if not path.strip():
+            if pairs:
+                raise ValueError("workflow options need a workflow file")
+            return None
+        try:
+            return bind(load_file(Path(path.strip()).expanduser()), parse_assignments(pairs), from_text=True)
+        except (WorkflowError, OptionError) as exc:
+            raise ValueError(str(exc)) from exc
+
+    def _apply_knowledge(self, names: list[str]) -> list[str]:
+        """Make ``names`` the REDOPS_KNOWLEDGE_PACKS of this process (none = what the process started with), so the
+        plan the operator sees and the run that recomputes it agree. An unknown pack is an error, never skipped."""
+        import os
+
+        from redops.config import get_settings
+        from redops.knowledge.packs import KnowledgeError, parse_names, select_names
+
+        names = parse_names(",".join(names))
+        if names:
+            os.environ["REDOPS_KNOWLEDGE_PACKS"] = ",".join(names)
+        elif self._base_knowledge is None:
+            os.environ.pop("REDOPS_KNOWLEDGE_PACKS", None)
+        else:
+            os.environ["REDOPS_KNOWLEDGE_PACKS"] = self._base_knowledge
+        get_settings.cache_clear()
+        try:
+            select_names(names)
+        except KnowledgeError as exc:
+            raise ValueError(str(exc)) from exc
+        return names
+
     @staticmethod
     def _apply_context_budget(tokens: int | None) -> int | None:
         """Make ``tokens`` the REDOPS_CONTEXT_BUDGET_TOKENS of this process (None = automatic), so the
@@ -326,7 +379,8 @@ class Bridge:
         return value
 
     def m_plan(self, target: str, scope: str, runbook: str = "full-pentest", goal: str = "",
-               context_budget: int | None = None) -> dict:
+               context_budget: int | None = None, workflow: str = "",
+               workflow_options: list[str] | str | None = None, knowledge: list[str] | str | None = None) -> dict:
         """Build the preflight plan for the form values. No traffic is sent."""
         from redops.main import load_scope
         from redops.preflight import build_preflight
@@ -334,13 +388,15 @@ class Bridge:
 
         if not target.strip() or not scope.strip():
             raise ValueError("target and scope file are required")
+        wf = self._bind_workflow(str(workflow or ""), workflow_options)
+        packs = self._apply_knowledge(knowledge.split(",") if isinstance(knowledge, str) else list(knowledge or []))
         applied = self._apply_context_budget(context_budget)
         settings = _settings()
         values: dict[str, Any] = {"target": target.strip(), "scope": scope.strip(), "runbook": runbook.strip() or "full-pentest",
-                  "goal": goal.strip(), "context_budget": applied}
+                  "goal": goal.strip(), "context_budget": applied, "workflow": wf, "knowledge": packs}
         plan = build_preflight(target=values["target"], scope_definition=load_scope(Path(values["scope"])),
                                runbook=get_runbook(values["runbook"]), settings=settings,
-                               enforce_ports=settings.scope_enforce_ports)
+                               enforce_ports=settings.scope_enforce_ports, workflow=wf)
         with self._lock:
             self._plans[plan.digest] = (values, plan)
         return {"plan": plan.to_dict(), "text": plan.render(), "digest": plan.digest,
@@ -367,8 +423,10 @@ class Bridge:
             del self._plans[digest]   # one confirmation starts one run
             eid = f"eng-{uuid4().hex[:8]}"
             run = Run(eid, values["target"], values["scope"], values["runbook"], values["goal"],
-                      context_budget=values.get("context_budget"))
+                      context_budget=values.get("context_budget"), workflow=values.get("workflow"),
+                      knowledge=list(values.get("knowledge") or []))
             self._apply_context_budget(run.context_budget)   # another plan may have changed it since
+            self._apply_knowledge(run.knowledge)
             from redops.operator_view import EngagementState
             run.state = EngagementState(eid)
             self.runs[eid] = run
@@ -584,8 +642,10 @@ class Bridge:
             from redops.runtime import run_engagement
             run_fn = run_engagement
         self.write({"push": "run_started", "data": {"engagement_id": run.engagement_id}})
+        extra = {"workflow": run.workflow} if run.workflow is not None else {}
         try:
             summary = run_fn(
+                **extra,
                 target=run.target, scope_definition=load_scope(Path(run.scope_path)),
                 scope_path=Path(run.scope_path), runbook=run.runbook, goal=run.goal,
                 engagement_id=run.engagement_id, confirmation=confirmation, state=run.state,

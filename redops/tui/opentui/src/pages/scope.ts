@@ -14,7 +14,7 @@ interface EngagementRow {
   live: boolean
 }
 
-const FIELDS = ["target", "scope", "runbook", "goal", "context"] as const
+const FIELDS = ["target", "scope", "runbook", "goal", "workflow", "options", "knowledge", "context"] as const
 type Field = (typeof FIELDS)[number]
 
 function statusColor(r: EngagementRow): string {
@@ -40,6 +40,8 @@ export class ScopePage extends Page {
   private runbooks: string[] = []
   private limits: ContextLimits | null = null
   private contextLine: TextRenderable
+  private extLine: TextRenderable
+  private extensions: { workflows: Array<{ id: string }>; knowledge: string[] } | null = null
 
   constructor(ctx: ConstructorParameters<typeof Page>[0]) {
     super(ctx)
@@ -50,12 +52,15 @@ export class ScopePage extends Page {
     this.detail = this.text([], { height: 1 })
     top.add(this.detail)
 
-    const form = this.panel("NEW ENGAGEMENT · LAUNCH (n)", { height: 14, paddingX: 1 })
+    const form = this.panel("NEW ENGAGEMENT · LAUNCH (n)", { height: 21, paddingX: 1 })
     const placeholders: Record<Field, string> = {
       target: "http://localhost:32768",
       scope: "dvwa_scope.yaml",
       runbook: "full-pentest",
       goal: "optional goal",
+      workflow: "optional workflow file, e.g. ~/.redops/workflows/web-recon.yaml",
+      options: "optional workflow options, e.g. web_ports=80,443",
+      knowledge: "optional knowledge packs, comma separated",
       context: "automatic (type tokens such as 24000 or 24k, up/down to slide)",
     }
     for (const f of FIELDS) {
@@ -69,15 +74,23 @@ export class ScopePage extends Page {
       })
       input.on("enter", () => void this.submitField(f))
       this.inputs[f] = input
-      form.add(this.text([[dim(f === "context" ? "CONTEXT SIZE (tokens of findings the model sees each step)" : f.toUpperCase())]], { height: 1 }))
+      const labels: Partial<Record<Field, string>> = {
+        context: "CONTEXT SIZE (tokens of findings the model sees each step)",
+        workflow: "WORKFLOW FILE (runs before the objectives)",
+        options: "WORKFLOW OPTIONS (NAME=VALUE, separated by spaces)",
+        knowledge: "KNOWLEDGE PACKS (notes the model is given)",
+      }
+      form.add(this.text([[dim(labels[f] ?? f.toUpperCase())]], { height: 1 }))
       form.add(input)
     }
+    this.extLine = this.text([], { height: 1 })
+    form.add(this.extLine)
     this.contextLine = this.text([], { height: 1 })
     form.add(this.contextLine)
     this.inputs.context.on("input", () => this.drawContext())
     this.drawContext()
     this.preview = this.text()
-    const previewPanel = this.panel("SCOPE FILE · PARSED", { height: 8, paddingX: 1 })
+    const previewPanel = this.panel("SCOPE FILE · PARSED", { height: 7, paddingX: 1 })
     previewPanel.add(this.preview)
 
     this.root.add(this.heading)
@@ -94,6 +107,10 @@ export class ScopePage extends Page {
         this.limits = await this.ctx.bridge.call<ContextLimits>("context_limits")
         this.drawContext()
       }
+      if (!this.extensions) {
+        this.extensions = await this.ctx.bridge.call("extensions")
+        this.drawExtensions()
+      }
     } catch (e) {
       this.ctx.notify(`Cannot load engagements: ${(e as Error).message}`, "error")
     }
@@ -103,6 +120,14 @@ export class ScopePage extends Page {
 
   private drawContext() {
     this.contextLine.content = styled([[dim(budgetSummary(this.inputs.context.value, this.limits))]])
+  }
+
+  private drawExtensions() {
+    const e = this.extensions
+    if (!e) return
+    const wf = e.workflows.map((w) => w.id).join(", ") || "none installed"
+    const kp = e.knowledge.join(", ") || "none"
+    this.extLine.content = styled([[dim(`installed workflows: ${wf} · knowledge packs: ${kp}`)]])
   }
 
   /** The slider: up/down moves the budget one step and writes it into the textbox. */
@@ -221,8 +246,13 @@ export class ScopePage extends Page {
     }
     if (context_budget !== null && this.limits) context_budget = clampBudget(context_budget, this.limits)
     this.focusField(null)
+    const extra: Record<string, unknown> = {}
+    if (v.workflow) extra.workflow = v.workflow
+    if (v.options) extra.workflow_options = v.options.split(/\s+/).filter(Boolean)
+    const knowledge = v.knowledge.split(",").map((s) => s.trim()).filter(Boolean)
+    if (knowledge.length) extra.knowledge = knowledge
     await this.ctx.openPlan({
-      target: v.target, scope: v.scope, runbook: v.runbook || "full-pentest", goal: v.goal, context_budget,
+      target: v.target, scope: v.scope, runbook: v.runbook || "full-pentest", goal: v.goal, context_budget, ...extra,
     })
   }
 

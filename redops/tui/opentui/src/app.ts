@@ -93,7 +93,16 @@ export class App implements Ctx {
     this.draw()
   }
 
-  async openPlan(values: { target: string; scope: string; runbook: string; goal: string; context_budget?: number | null }) {
+  async openPlan(values: {
+    target: string
+    scope: string
+    runbook: string
+    goal: string
+    context_budget?: number | null
+    workflow?: string
+    workflow_options?: string[]
+    knowledge?: string[]
+  }) {
     try {
       const res = await this.bridge.call<PlanInfo>("plan", values)
       this.modal?.destroy()

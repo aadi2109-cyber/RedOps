@@ -69,7 +69,10 @@ test("new run: the plan is shown, Esc starts nothing, y confirms exactly that pl
   await key("return") // validates the scope and moves on to runbook
   expect(b.called("scope_preview").length).toBeGreaterThan(0)
   await key("return") // runbook -> goal
-  await key("return") // goal -> context size
+  await key("return") // goal -> workflow
+  await key("return") // workflow -> options
+  await key("return") // options -> knowledge
+  await key("return") // knowledge -> context size
   await key("return") // context size -> plan
   expect(b.called("plan")[0].params).toEqual({
     target: "http://app.test", scope: "scope.yaml", runbook: "full-pentest", goal: "", context_budget: null,
@@ -356,9 +359,7 @@ async function toContextField(key: (n: string) => Promise<void>, type: (t: strin
   await type("http://app.test")
   await key("tab")
   await type("scope.yaml")
-  await key("tab")
-  await key("tab")
-  await key("tab") // runbook, goal, context size
+  for (let i = 0; i < 6; i++) await key("tab") // runbook, goal, workflow, options, knowledge, context size
 }
 
 test("context size: the textbox accepts 24k, the line shows the share of the window, and the plan gets the number", async () => {
@@ -373,6 +374,31 @@ test("context size: the textbox accepts 24k, the line shows the share of the win
   expect(f).toContain("set by you")
   await key("return")
   expect(b.called("plan")[0].params.context_budget).toBe(24000)
+})
+
+test("new run form: a workflow file, its options and knowledge packs go into the plan and are listed as installed", async () => {
+  const b = baseBridge()
+  b.handlers.plan = () => planInfo()
+  const { frame, key, type } = await boot(b)
+  await key("n")
+  await type("http://app.test")
+  await key("tab")
+  await type("scope.yaml")
+  for (let i = 0; i < 3; i++) await key("tab") // runbook, goal, workflow
+  await type("~/.redops/workflows/web-recon.yaml")
+  await key("tab")
+  await type("web_ports=80,443  depth=2")
+  await key("tab")
+  await type("sqli, xss")
+  const f = await frame()
+  expect(f).toContain("installed workflows: web-recon")
+  expect(f).toContain("knowledge packs: sqli")
+  await key("tab")
+  await key("return")
+  expect(b.called("plan")[0].params).toEqual({
+    target: "http://app.test", scope: "scope.yaml", runbook: "full-pentest", goal: "", context_budget: null,
+    workflow: "~/.redops/workflows/web-recon.yaml", workflow_options: ["web_ports=80,443", "depth=2"], knowledge: ["sqli", "xss"],
+  })
 })
 
 test("context size: up and down slide the value inside the model's limits", async () => {
