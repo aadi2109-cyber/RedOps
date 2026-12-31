@@ -10,6 +10,7 @@ Bump `version` in `pyproject.toml` in the same commit.
 - Text from targets is stripped of invisible Unicode (tag characters, variation selectors, zero-width and bidi controls, C1 controls, soft hyphen) before it reaches the model, so hidden instructions in a banner, page or form field no longer pass `sanitize_untrusted`.
 
 ### Fixed
+- The "Update tool lock" job no longer fails on tools it cannot pin (amass, rustscan, gobuster, naabu, katana): they are skipped with the reason and never moved by `--upgrade` (amass's latest release is an incompatible rewrite). If another tool still fails, the pull request for the tools that did update is opened first and the job then fails, so nothing is lost.
 - The `Update tool lock` workflow no longer fails at `git push --force-with-lease` with "stale info" when `chore/update-tools-lock` already exists from an earlier run: it fetches the branch first.
 
 ### Added

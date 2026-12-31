@@ -11,6 +11,9 @@ For every tool the script:
 Nothing is written for a tool if any step disagrees; the other tools are still updated and the exit code is 1.
 Run by .github/workflows/update-tools-lock.yml, which opens a pull request with the result for review.
 
+Tools in ``HAND_PINNED`` (below) cannot be pinned this way. They are skipped, with the reason printed, unless you name
+them on the command line; they are never moved by ``--upgrade`` or by the weekly run.
+
     python scripts/update_tools_lock.py [--upgrade] [--version httpx=1.6.9] [NAME ...]
 
 NOTE on ``rustscan``: its release pipeline (houseabsolute/actions-rust-release) does not publish a combined
@@ -60,6 +63,18 @@ PLATFORMS = ("linux-amd64", "linux-arm64")
 _VERSION = re.compile(r"^[0-9][0-9A-Za-z.+_-]{0,31}$")
 
 Fetch = Callable[[str], bytes]
+
+# Tools whose releases this script's convention (<name>_<version>_linux_<arch>.<archive> plus
+# <name>_<version>_checksums.txt) does not fit, or that must not follow "latest". Each was pinned by hand against the
+# project's own published checksums; see the NOTEs above. Skipped unless named explicitly.
+HAND_PINNED = {
+    "rustscan": "publishes one .sha256 file per asset, not a combined checksums file",
+    "amass": "its latest release (v5) is a rewrite with a different CLI that AmassAdapter does not support; "
+             "kept on v4.2.0 until the adapter is rewritten",
+    "gobuster": "its assets are named gobuster_Linux_x86_64.tar.gz, without the version",
+    "naabu": "its checksums file is named naabu-checksums.txt, not naabu_<version>_checksums.txt",
+    "katana": "its checksums file is named katana-<version>-checksums.txt, not katana_<version>_checksums.txt",
+}
 
 
 def fetch(url: str) -> bytes:
@@ -111,6 +126,9 @@ def update(lock: dict, names: list[str], versions: dict[str, str], upgrade: bool
     tools = dict(lock["tools"])
     for name in names or list(tools):
         entry = tools[name]
+        if name in HAND_PINNED and name not in names and name not in versions:
+            print(f"{name}: skipped, pinned by hand ({HAND_PINNED[name]})")
+            continue
         pinned = bool(entry.get("version"))
         if pinned and not upgrade and name not in versions:
             continue
