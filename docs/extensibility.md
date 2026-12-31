@@ -35,6 +35,7 @@ The model replies with exactly one of:
 | `{"tool": "port_scan", "use": "rustscan", "options": {...}}` | Same, with one tool named. Only listed when a capability has several installed tools; refused if the tool is not installed, does not provide it, or the OPSEC level excludes it. Recorded as `tool_pinned`. |
 | `{"workflow": "web-recon"}` | Run an installed workflow as one action. |
 | `{"propose_workflow": "<yaml>"}` | Only if `workflow_proposals_enabled`. Saved for you; it cannot run until you approve it. |
+| `{"suggest_finding": {"title", "severity", "reason", "evidence": [ids]}}` | Record something no tool confirmed. Needs the ids (`#id` in the findings) of tool-produced findings as evidence; stored flagged and unconfirmed. See `docs/finding-suggestions.md`. |
 | `{"done": true, "summary": "..."}` | The objective is finished. |
 
 ## Add a tool

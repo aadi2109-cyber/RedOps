@@ -130,6 +130,13 @@ _RULES = """HARNESS RULES (enforced by the harness, not negotiable):
 - Every action's outcome is reported back under LAST ACTION RESULT in the next prompt. Read it before choosing.
 """
 
+_SUGGEST_RULE = (
+    '- To record something the tools did not confirm, reply {"suggest_finding": {"title": "...", "severity": '
+    '"info|low|medium|high|critical", "reason": "why it is valid", "evidence": ["<id shown after # in KNOWN FACTS>"]}}. '
+    "Cite 1 to 5 ids of tool-produced findings; severity may not exceed the highest cited. It is stored flagged as "
+    "your suggestion, unconfirmed, and does not end the objective.\n"
+)
+
 _REPLY_FORMAT = (
     '{"tool": "<tool_name>", "category": "<category>", "options": {...}}  '
     'or  {"done": true, "summary": "<what was achieved>"}'
@@ -318,6 +325,34 @@ class CyberAgent:
         finally:
             self._narrow = None
 
+    def _suggestions_on(self) -> bool:
+        return getattr(self._settings, "model_findings_enabled", True) is not False
+
+    def _suggest(self, raw, engagement_id: str, accepted_here: int) -> tuple[int, str, bool]:
+        """Handle a suggest_finding reply: (suggestions accepted so far in this objective, feedback, accepted).
+        The suggestion is stored only if it cites tool-produced findings of this engagement and passes the checks in
+        redops.core.suggestions; either way it is recorded in the audit ledger."""
+        from redops.core import suggestions
+
+        if not self._suggestions_on():
+            return accepted_here, "Your reply was rejected: finding suggestions are not enabled for this run.", False
+        try:
+            findings = self._memory.get_findings(engagement_id=engagement_id)
+            sug, cited = suggestions.validate(raw, findings, accepted_here=accepted_here)
+        except suggestions.SuggestionError as exc:
+            why = sanitize_untrusted(str(exc), 300)
+            self._audit_emit("finding_suggestion_rejected", engagement_id=engagement_id, reason=why)
+            return accepted_here, f"Your suggestion was not recorded: {why}.", False
+        finding = suggestions.build_finding(sug, cited, engagement_id, model=self._smallest_window().model or "")
+        self._memory.write_finding(finding)
+        self._audit_emit("finding_suggested", engagement_id=engagement_id, finding_id=finding.finding_id,
+                         severity=sug.severity, cited=list(sug.cited), title=sug.title)
+        logger.info("[CyberAgent] model suggestion recorded: %s (%s), citing %d finding(s)", sug.title, sug.severity,
+                    len(sug.cited))
+        return (accepted_here + 1,
+                f"Suggestion recorded as #{suggestions.ref_of(finding.finding_id)} (unconfirmed, citing "
+                f"{', '.join(suggestions.ref_of(i) for i in sug.cited)}). Continue with the objective.", True)
+
     def _limits(self) -> tuple[int, int]:
         """(model replies, capability runs) one objective may use."""
         if self._narrow is None:
@@ -356,6 +391,7 @@ class CyberAgent:
         feedback = ""  # outcome of the previous iteration, shown to the model next time
         recent_actions: list[str] = []   # the last few actions with their results, shown as RECENT ACTIONS
         focus_types = self._focus_types(caps)
+        accepted_here = 0                # model suggestions recorded during this objective
 
         for iteration in range(max_iterations):
             budget = self._context_budget(
@@ -363,6 +399,7 @@ class CyberAgent:
             ctx = self._memory.get_planning_context(
                 max_tokens=budget.tokens, engagement_id=engagement_id, focus_types=focus_types,
                 recent_actions=recent_actions, earlier_objectives=list(self._objective_log.get(engagement_id, ())),
+                **({"finding_refs": True} if self._suggestions_on() else {}),
             )
             ctx_text = getattr(ctx, "text", str(ctx))
 
@@ -413,6 +450,20 @@ class CyberAgent:
                 report.summary = choice.get("summary", "Objective complete")
                 logger.info("[CyberAgent] Objective done: %s", report.summary)
                 break
+
+            if "suggest_finding" in choice:
+                accepted_here, feedback, ok = self._suggest(choice["suggest_finding"], engagement_id, accepted_here)
+                if not ok:
+                    consecutive_failures += 1
+                    last_problem = feedback[:160]
+                    if consecutive_failures >= _MAX_CONSECUTIVE_FAILURES:
+                        break
+                    continue
+                report.iterations = iteration + 1
+                consecutive_failures = 0
+                recent_actions.append(feedback)
+                del recent_actions[:-3]
+                continue
 
             if self._narrow is not None and ("workflow" in choice or "propose_workflow" in choice):
                 feedback = ("Your previous reply was rejected: workflows are not available to this job. "
@@ -787,7 +838,7 @@ class CyberAgent:
             objective_description=objective,
             done_when=done_when,
             context=context,
-            rules=_RULES,
+            rules=_RULES + (_SUGGEST_RULE if self._suggestions_on() else ""),
             tool_list=tool_list_text,
             unavailable=unavailable,
             feedback=feedback or "(none yet: this is your first action)",
@@ -949,12 +1000,16 @@ class CyberAgent:
             if not isinstance(summary, str):
                 return None, '"summary" must be a string'
             return obj, ""
-        chosen = [k for k in ("tool", "workflow", "propose_workflow") if obj.get(k) is not None]
+        chosen = [k for k in ("tool", "workflow", "propose_workflow", "suggest_finding") if obj.get(k) is not None]
         if len(chosen) > 1:
             return None, f'reply with only one of {", ".join(chosen)}'
         if chosen and chosen[0] != "tool":
             if obj.get("use") is not None:
                 return None, '"use" only goes with "tool"'
+            if chosen[0] == "suggest_finding":
+                if not isinstance(obj["suggest_finding"], dict) or not obj["suggest_finding"]:
+                    return None, '"suggest_finding" must be an object with title, severity, reason and evidence'
+                return obj, ""
             if not isinstance(obj[chosen[0]], str) or not obj[chosen[0]].strip():
                 return None, f'"{chosen[0]}" must be a non-empty string'
             return obj, ""

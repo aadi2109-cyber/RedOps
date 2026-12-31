@@ -88,6 +88,9 @@ class Settings(BaseSettings):
     # Let the model propose new workflow files. A proposal is only saved; it cannot run until the operator
     # approves it with `redops workflow approve`. Off unless you switch it on.
     workflow_proposals_enabled: bool = False
+    # Let the model record a finding the tools did not confirm: it must cite tool-produced findings as evidence and
+    # say why it is valid; it is stored flagged as a model suggestion, unconfirmed. Turn off to hide the option.
+    model_findings_enabled: bool = True
     phase_failure_policy: str = "halt"
     scope_enforce_ports: bool = True
     # Passive traffic analyzer: seconds with no captured request for the target before

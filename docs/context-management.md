@@ -20,7 +20,9 @@ sanitized (control characters, invisible Unicode, the fence marker). Section 4 g
 `redops/kernel/context.py`. Nothing is ranked by trust, severity or novelty, because nothing in RedOps can
 certify those. The only inputs are type, repetition and recency:
 
-- Identical findings collapse into one line with a count (`http://t/a (x5)`).
+- Identical findings collapse into one line with a count (`http://t/a (x5)`). While finding suggestions are on
+  (`docs/finding-suggestions.md`) each line also ends with the short id of its newest finding (`#33333333`), which is
+  what the model cites as evidence; the ids are labels, not a ranking.
 - Types the objective's capabilities can produce (`focus_types`) come first and get 3 lines for every 1 of
   another type. LLM-written objectives list no capabilities, so they have no focus types.
 - Types take turns, so one noisy type cannot push the others out. Within a type the newest line comes first.
