@@ -12,6 +12,14 @@ Nothing is written for a tool if any step disagrees; the other tools are still u
 Run by .github/workflows/update-tools-lock.yml, which opens a pull request with the result for review.
 
     python scripts/update_tools_lock.py [--upgrade] [--version httpx=1.6.9] [NAME ...]
+
+NOTE on ``rustscan``: its release pipeline (houseabsolute/actions-rust-release) does not publish a combined
+``<name>_<version>_checksums.txt`` the way the ProjectDiscovery tools above do -- it uploads one
+``<target>-rustscan.tar.gz`` plus a matching ``<target>-rustscan.tar.gz.sha256`` per platform, so this script's
+``pin_tool()`` cannot pin or re-pin it automatically (it will fail with "is not in the project's checksums file").
+The current rustscan entry was verified by hand: each asset was downloaded and its SHA-256 checked against the
+project's own per-asset ``.sha256`` file for that release. Pin a newer rustscan version the same way, or teach
+``pin_tool()`` a second checksum convention, before trying ``--upgrade`` on it.
 """
 from __future__ import annotations
 
