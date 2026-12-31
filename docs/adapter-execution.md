@@ -25,7 +25,7 @@ adapter observes it:
 
 | Adapter type | What stops the work | Resource limits |
 | --- | --- | --- |
-| **Subprocess** (`rustscan`, `httpx`, `ffuf`, `nuclei`, `sqlmap`, `amass`, `subfinder`, `dnsx`) — use `self.run_command(...)` | The process group is sent SIGTERM, then SIGKILL after a 5 s grace, and reaped before the call returns. Children are included. Output goes to temp files, so a chatty tool cannot block on a full pipe. | `timeout_seconds` (rustscan 300, sqlmap 600, httpx 180, nuclei 300, ffuf/amass 180, subfinder 90, dnsx 60). The deadline is shared across multiple commands in one run (e.g. ffuf per port). |
+| **Subprocess** (`rustscan`, `naabu`, `httpx`, `ffuf`, `gobuster`, `gau`, `katana`, `nuclei`, `sqlmap`, `amass`, `subfinder`, `dnsx`) — use `self.run_command(...)` | The process group is sent SIGTERM, then SIGKILL after a 5 s grace, and reaped before the call returns. Children are included. Output goes to temp files, so a chatty tool cannot block on a full pipe. | `timeout_seconds` (rustscan/naabu 300, sqlmap 600, httpx 180, nuclei 300, ffuf/gobuster/amass 180, gau/katana 120, subfinder 90, dnsx 60). The deadline is shared across multiple commands in one run (e.g. ffuf per port). |
 | **Native HTTP** (`form_crawler`, `owasp_checker`) — use `self.http()` | `ScopedHttpClient` checks the token before every request, redirect hop and 8 KiB body chunk. | Per-request connect/read timeout (5–8 s), 60 s total per request including redirects, bounded body size, `timeout_seconds` per run (60 / 120). |
 | **Other native Python** (`nvd_cve`) | Cooperative: call `self.check_cancelled()` inside loops. | `timeout_seconds` (60). Its direct `urllib` calls have a 10 s socket timeout. |
 

@@ -33,6 +33,16 @@ The model replies with exactly one of:
 |---|---|
 | `{"tool": "port_scan", "options": {...}}` | Run that capability. The engine picks the best installed tool. |
 | `{"tool": "port_scan", "use": "rustscan", "options": {...}}` | Same, with one tool named. Only listed when a capability has several installed tools; refused if the tool is not installed, does not provide it, or the OPSEC level excludes it. Recorded as `tool_pinned`. |
+
+Several capabilities have an alternate tool that is used only when named with `use` (its priority is lower than the default):
+
+| Capability | Default | Alternates (`use`) | Notes |
+|---|---|---|---|
+| `port_scan` | `rustscan` | `naabu` | `naabu` has no nmap hand-off, so findings carry no service, version or CPE (no CVE lookup) |
+| `web_path_discovery` | `ffuf` | `gobuster`, `gau` | `gau` is passive (Wayback, CommonCrawl, OTX, urlscan): it sends nothing to the target and reports historical URLs as medium-confidence `web_path` findings with no live status |
+| `web_param_discovery` | `form_crawler` | `katana` | `katana` crawls JS and HTML and reports URLs that carry a query string as `web_param` |
+
+The `exploitation` capability takes an optional `cookie` (`name=value`) for paths that need a logged-in session.
 | `{"workflow": "web-recon"}` | Run an installed workflow as one action. |
 | `{"propose_workflow": "<yaml>"}` | Only if `workflow_proposals_enabled`. Saved for you; it cannot run until you approve it. |
 | `{"suggest_finding": {"title", "severity", "reason", "evidence": [ids]}}` | Record something no tool confirmed. Needs the ids (`#id` in the findings) of tool-produced findings as evidence; stored flagged and unconfirmed. See `docs/finding-suggestions.md`. |
