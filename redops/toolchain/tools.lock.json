@@ -1,6 +1,23 @@
 {
   "schema": 1,
   "tools": {
+    "rustscan": {
+      "repo": "RustScan/RustScan",
+      "binary": "rustscan",
+      "archive": "tar.gz",
+      "member": "rustscan",
+      "version": "4.0.1",
+      "assets": {
+        "linux-amd64": {
+          "url": "https://github.com/RustScan/RustScan/releases/download/4.0.1/x86_64-linux-rustscan.tar.gz",
+          "sha256": "c82299130c144b92dacf9bdee4e509620655e29cc84dcdc0438e3e702190daa4"
+        },
+        "linux-arm64": {
+          "url": "https://github.com/RustScan/RustScan/releases/download/4.0.1/aarch64-linux-rustscan.tar.gz",
+          "sha256": "5a5d8ae23bf9564fd0cb0a3358bf6e8e26a71d45d5c3b81d2144e26b8a789313"
+        }
+      }
+    },
     "ffuf": {
       "repo": "ffuf/ffuf",
       "binary": "ffuf",
