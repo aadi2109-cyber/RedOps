@@ -84,8 +84,53 @@ whole record, or alternatives separated by `|` (first non-empty wins). Filters: 
   (so a value cannot become a flag); newlines and NUL are refused; `pattern` is a full-match check.
 - Output file paths are created by the adapter in the temp directory and deleted afterwards.
 
+## More output formats: `regex` and `xml`
+
+`output.format` is one of `lines`, `jsonl`, `json`, `regex`, `xml`.
+
+**`regex`** runs `output.pattern` on every non-empty output line. Each named group becomes a field of the record
+(`{path}`, `{status}`; a group that did not take part is empty) and `{line}` is the whole line. A line that does not
+match, or is longer than 4096 characters, is skipped and counted in a warning; if nothing matches at all the run is
+reported as "output unusable", never as a clean zero-finding scan. The pattern needs at least one named group, may be at most
+500 characters, and a group that repeats a group that already repeats (`(a+)+`) is refused when the file loads. That
+check is a guard against the common mistake, not a proof: a manifest runs a program you chose, so read a pattern as you
+would read the program. Example: `redops/tools/examples/gobuster_dir.yaml`.
+
+**`xml`** needs `output.records`: the tag path of one record below the root, such as `host/ports/port` (tag names
+and `/` only). Every matching element is one record: its attributes, its text as `text`, and each child under its tag
+name (a list when the tag repeats). So `<service name="http"/>` is `{service.name}`. At most 10,000 records are read, and output
+that is not valid XML, is larger than 8 MB, or declares entities (`<!ENTITY`, how XML bombs are built) is refused and
+reported as unusable. Example: `redops/tools/examples/nmap_xml_ports.yaml`.
+
+## Several commands: `steps` and `files`
+
+Use `steps` instead of `command` when one tool's output feeds the next:
+
+```yaml
+binary: subfinder
+also_requires: [dnsx]            # other programs the steps run (up to 4); they must be installed or the run reports it
+files:
+  names: {}                      # a temp file for this run: {files.names}
+  seed: {content: "{target}:{options.port|'80'}\n"}   # written before the first step (target and options only)
+steps:                           # 1 to 6 steps, run in order
+  - command: [subfinder, -d, "{target}", -silent, -o, "{files.names}"]
+  - command: [dnsx, -l, "{files.names}", -silent, -a, -resp]
+    timeout_seconds: 180         # per step; the manifest's timeout_seconds when left out
+output:
+  format: regex
+  from: names                    # read this file instead of the last command's stdout (default: stdout)
+```
+
+- Every step is its own argv list, never a shell. The first item must be `binary` or an `also_requires` program.
+- The first step that exits non-zero ends the run and is reported; later steps do not run.
+- `files` are created in the temp directory per run and deleted afterwards. `{files.NAME}` works in `command`/`steps`;
+  `content` may use `{target}` and `{options.NAME}` (a quoted fallback such as `{options.port|'80'}` works).
+- `timeout_seconds` applies to each step. Tool discovery checks only `binary`; a missing `also_requires` program shows up as a failed run.
+- Example: `redops/tools/examples/subdomain_resolve.yaml`. A manifest has either `command` or `steps`, never both.
+
 ## Not supported yet
 
-- `xml` and `regex` output formats, and multi-command chains (`steps:`). Tools that need them stay Python adapters.
+- Loops, conditions or branching between steps: use a workflow (`docs/workflows.md`) to chain tools, or a Python adapter for logic.
+- Reading an ancestor's fields from an `xml` record (only the record element and what is inside it).
 - New capabilities. A manifest implements an existing one.
 - Nothing else is missing for pinning: when a capability has several installed tools, the model's prompt lists them and it may add `"use": "<tool id>"` (`docs/extensibility.md`); a workflow step pins with `tool:`. A sample second tool is `redops/tools/examples/assetfinder.yaml`.

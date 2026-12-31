@@ -58,8 +58,8 @@ redops tools check
 ```
 
 The loader registers an adapter, a discovery entry and the option allowlist from the file. A manifest implements an
-existing capability; a new capability, or a tool that needs XML or regex parsing or several commands, is still a Python
-adapter. To have `redops tools install` fetch the binary, add it to the lock (`docs/tool-install.md`).
+existing capability and can read lines, JSON, regex or XML output and run several commands in order
+(`docs/tool-manifests.md`); a new capability, or a tool that needs real logic, is still a Python adapter. To have `redops tools install` fetch the binary, add it to the lock (`docs/tool-install.md`).
 
 ## Add a workflow
 

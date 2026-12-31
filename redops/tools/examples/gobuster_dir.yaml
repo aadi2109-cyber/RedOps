@@ -1,0 +1,44 @@
+# Example tool manifest: output that is neither JSON nor one value per line, read with a regular expression.
+# gobuster prints lines like   /admin                (Status: 301) [Size: 312]
+#
+# Copy it to ~/.redops/tools/ to use it. It is a second web_path_discovery tool next to the built-in ffuf; the
+# built-in stays the default (priority 100) unless this one is pinned: {"tool": "web_path_discovery", "use": "gobuster"}.
+# `format: regex` runs `pattern` on every output line; each named group becomes a field you can use in the finding
+# ({path}, {status}, {size}); {line} is the whole line. A line that does not match is skipped and counted.
+schema: 1
+id: gobuster
+capability: web_path_discovery
+description: gobuster - directory and file discovery by wordlist
+binary: gobuster
+version_flag: ["version"]
+risk: MEDIUM
+priority: 150
+timeout_seconds: 300
+input_types: [url, domain, ip]
+output_schema: path_list
+options:
+  wordlist: {}                       # must be an option web_path_discovery already accepts
+command:
+  - gobuster
+  - dir
+  - -u
+  - "{target}"
+  - -q                               # quiet: no banner
+  - -n                               # no status line before each path
+  - [-w, "{options.wordlist}"]       # a group is added only when its option is set
+output:
+  format: regex
+  pattern: '^(?P<path>/\S*)\s+\(Status:\s*(?P<status>\d{3})\)(?:\s+\[Size:\s*(?P<size>\d+)\])?'
+  hash_of: evidence
+  finding:
+    type: web_path
+    target: "{path}"
+    title: "{path} ({status})"
+    description: Path found by gobuster with HTTP status {status}
+    severity: info
+    evidence:
+      type: web_path
+      value: "{path}"
+      status: "{status:int}"
+      size: "{size:int}"
+      confidence: MEDIUM
