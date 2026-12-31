@@ -211,7 +211,7 @@ def sanitize_options(capability_id: str, options: dict, opsec_level: str) -> lis
             if dropped:
                 notes.append(f"dropped caller-supplied header(s) {dropped} (fixed by the scoped client)")
 
-    elif capability_id == "ssrf_exploitation":
+    elif capability_id in ("ssrf_exploitation", "cmdi_exploitation"):
         if isinstance(options.get("targets"), list):
             safe = [t for t in options["targets"]
                     if isinstance(t, dict) and _is_http_url(t.get("url", ""))]

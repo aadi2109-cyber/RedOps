@@ -176,6 +176,17 @@ CAPABILITY_REGISTRY: dict[str, Capability] = {
         estimated_duration_s=60,
         default_port=80,
     ),
+    "cmdi_exploitation": Capability(
+        id="cmdi_exploitation", name="Command Injection Exploitation", phase="exploitation",
+        input_type="finding_list", output_type="finding_list",
+        finding_types=["exploited_vuln"],
+        requires=["web_param_discovery"], enables=["post_exploitation"],
+        target_types=["domain", "ip", "url"],
+        opsec_min="NORMAL", noise_level="HIGH",
+        parallelisable=False, idempotent=False,
+        estimated_duration_s=90,
+        default_port=80,
+    ),
     "custom_request": Capability(
         id="custom_request", name="Custom HTTP Request", phase="exploitation",
         input_type="finding_list", output_type="finding_list",
@@ -222,6 +233,7 @@ TOOL_ALIASES: dict[str, str] = {
     "dalfox": "xss_exploitation",
     "credential_check": "credential_exploitation",
     "ssrf_probe": "ssrf_exploitation",
+    "cmdi_probe": "cmdi_exploitation",
 }
 
 assert all(cap_id in CAPABILITY_REGISTRY for cap_id in TOOL_ALIASES.values()), (

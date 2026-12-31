@@ -26,6 +26,7 @@ from redops.adapters.exploitation.custom_request import CustomRequestAdapter
 from redops.adapters.exploitation.dalfox import DalfoxAdapter
 from redops.adapters.exploitation.credential_check import CredentialCheckAdapter
 from redops.adapters.exploitation.ssrf_probe import SsrfProbeAdapter
+from redops.adapters.exploitation.cmdi_probe import CmdiProbeAdapter
 # Declarative tools (YAML manifests): subfinder ships as one, and operators add their own under
 # ~/.redops/tools. Loaded here so every entry point that imports this module sees them.
 from redops.tools.loader import builtin_adapter_class, load_all
@@ -61,6 +62,7 @@ ADAPTER_REGISTRY: dict[str, dict[str, type]] = {
         "dalfox": DalfoxAdapter,
         "credential_check": CredentialCheckAdapter,
         "ssrf_probe": SsrfProbeAdapter,
+        "cmdi_probe": CmdiProbeAdapter,
     },
     "post_exploitation": {},
 }
