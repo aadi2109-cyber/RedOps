@@ -86,7 +86,7 @@ _EXPLOIT = ObjectiveTemplate(
     # custom_request is a foundational send-a-crafted-request primitive, not a vuln-class
     # specific tool (see the exploitation-expansion plan); it never asserts the finding
     # itself, so the success criterion below still only looks for a confirmed exploited_vuln.
-    capabilities=["exploitation", "custom_request", "xss_exploitation"],
+    capabilities=["exploitation", "custom_request", "xss_exploitation", "credential_exploitation"],
     success_criteria=["at_least_1_reportable:exploited_vuln"],
     gate=True,
 )

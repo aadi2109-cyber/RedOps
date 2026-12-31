@@ -143,6 +143,17 @@ CAPABILITY_REGISTRY: dict[str, Capability] = {
         estimated_duration_s=300,
         default_port=80,
     ),
+    "credential_exploitation": Capability(
+        id="credential_exploitation", name="Credential Exploitation", phase="exploitation",
+        input_type="finding_list", output_type="finding_list",
+        finding_types=["credential"],
+        requires=["web_param_discovery"], enables=["post_exploitation"],
+        target_types=["domain", "ip", "url"],
+        opsec_min="NORMAL", noise_level="HIGH",
+        parallelisable=False, idempotent=False,
+        estimated_duration_s=60,
+        default_port=80,
+    ),
     "xss_exploitation": Capability(
         id="xss_exploitation", name="XSS Exploitation", phase="exploitation",
         input_type="finding_list", output_type="finding_list",
@@ -198,6 +209,7 @@ TOOL_ALIASES: dict[str, str] = {
     "sqlmap": "exploitation",
     "custom_request": "custom_request",
     "dalfox": "xss_exploitation",
+    "credential_check": "credential_exploitation",
 }
 
 assert all(cap_id in CAPABILITY_REGISTRY for cap_id in TOOL_ALIASES.values()), (

@@ -184,6 +184,16 @@ def sanitize_options(capability_id: str, options: dict, opsec_level: str) -> lis
         options["path"] = path
         notes += n
 
+    elif capability_id == "credential_exploitation":
+        path, n = clean_url_path(options.get("path", "/login"))
+        options["path"] = path
+        notes += n
+        for key in ("user_field", "pass_field"):
+            if key in options and (not isinstance(options[key], str) or not options[key].strip()
+                                    or len(options[key]) > 64):
+                notes.append(f"dropped unsafe {key} {options[key]!r}")
+                options.pop(key, None)
+
     elif capability_id == "custom_request":
         path, n = clean_url_path(options.get("path", "/"))
         options["path"] = path
