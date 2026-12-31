@@ -11,7 +11,9 @@ redops plan --target T --scope S --knowledge error-based-sqli
 redops start --target T --scope S --knowledge error-based-sqli --knowledge my-notes
 ```
 
-`REDOPS_KNOWLEDGE_PACKS=a,b` does the same without a flag (that is also how the TUI picks them up).
+`REDOPS_KNOWLEDGE_PACKS=a,b` does the same without a flag. In the TUI new-run form, type the pack names (comma
+separated) in the **Knowledge packs** field; the line under the form lists the packs that load. An unknown name is
+refused with the reason before the plan is built, and the plan's digest covers the packs you chose.
 
 ## A pack
 

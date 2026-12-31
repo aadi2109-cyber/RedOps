@@ -162,6 +162,10 @@ The result lists every entry with its status (`success`, `zero_results`, `tool_e
 
 ## Starting a workflow
 
+**In the TUI** the new-run form has *Workflow file* and *Workflow options* (`NAME=VALUE`, separated by spaces) fields,
+and a line under them lists the installed workflows. The plan modal shows the workflow and its options, its digest
+covers them, and a bad file or option is refused with the reason before any plan is built.
+
 - **By the operator:** `redops plan TARGET --workflow FILE` shows the workflow in the plan (every capability it can run,
   any that scope would block, the most runs it can cause) and `redops start TARGET --workflow FILE` runs it first,
   before the objectives. The plan digest covers the file, so the operator confirms exactly the file that runs. The
