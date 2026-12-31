@@ -4,6 +4,7 @@ Used by ``redops workflow validate`` and, later, by the approval screen for a wo
 """
 from __future__ import annotations
 
+from redops.workflows.options import describe_param
 from redops.workflows.model import Agent, Foreach, Node, Repeat, Step, Workflow
 
 
@@ -12,6 +13,9 @@ def describe(wf: Workflow) -> str:
     if wf.description:
         lines.append(f"  {wf.description}")
     lines.append(f"  most capability runs it can cause: {wf.max_runs}")
+    if wf.params:
+        lines.append("  options (set with --workflow-option NAME=VALUE, or by the model):")
+        lines += [f"    {describe_param(p)}" for p in wf.params.values()]
     lines.extend(_nodes(wf.steps, 1))
     return "\n".join(lines)
 

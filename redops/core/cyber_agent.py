@@ -1006,6 +1006,8 @@ class CyberAgent:
         if chosen and chosen[0] != "tool":
             if obj.get("use") is not None:
                 return None, '"use" only goes with "tool"'
+            if obj.get("options") is not None and (chosen[0] != "workflow" or not isinstance(obj["options"], dict)):
+                return None, '"options" only goes with "workflow", as a JSON object'
             if chosen[0] == "suggest_finding":
                 if not isinstance(obj["suggest_finding"], dict) or not obj["suggest_finding"]:
                     return None, '"suggest_finding" must be an object with title, severity, reason and evidence'

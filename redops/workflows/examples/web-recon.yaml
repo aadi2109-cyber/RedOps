@@ -1,17 +1,26 @@
 # Example workflow: find open web ports, probe them, then look for paths on every web host found.
-# Check it with:  redops workflow validate redops/workflows/examples/web-recon.yaml
+# Options: web_ports. Check it with:  redops workflow validate redops/workflows/examples/web-recon.yaml
 id: web-recon
 info:
   name: Web recon
   description: Scan for web ports, probe what answers, then discover paths on each web host.
+options:
+  web_ports:
+    type: list
+    of: int
+    min: 1
+    max: 65535
+    max_items: 10
+    default: [80, 443, 8080, 8443]
+    description: Ports to scan for web services
 steps:
   - id: ports
     capability: port_scan
-    with: {ports: [80, 443, 8080, 8443]}
+    with: {ports: "{opt.web_ports}"}
     then:
       - id: probe
         capability: http_probe
-        when: "any(type='open_port', port=[80, 443, 8080, 8443])"
+        when: "any(type='open_port', port=opt.web_ports)"
         else:
           - id: no-web
             capability: subdomain_enum

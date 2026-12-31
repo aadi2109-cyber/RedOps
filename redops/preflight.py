@@ -126,6 +126,8 @@ class PreflightPlan:
         if self.workflow:
             wf = self.workflow
             lines.append(f"  workflow         : {wf['id']} (file sha256 {wf['sha256'][:16]}, at most {wf['max_runs']} capability runs)")
+            for name, value in (wf.get("options") or {}).items():
+                lines.append(f"    option {name} = {value}")
             for ag in wf.get("agents", []):
                 notes = f"; notes: {', '.join(ag['knowledge'])}" if ag["knowledge"] else ""
                 lines.append(f"    - MODEL AGENT {ag['id']}: {ag['objective']!r} may run {', '.join(ag['capabilities'])} "
@@ -284,7 +286,8 @@ def build_preflight(*, target: str, scope_definition, runbook, settings=None,
                             "noise": cap.noise_level, "gated": cap.phase in gated, "ports": ports,
                             "blocked": blocked, "tool": node.tool})
         wf_plan = {"id": workflow.id, "name": workflow.name, "source": workflow.source, "sha256": workflow.sha256,
-                   "max_runs": workflow.max_runs, "capabilities": wf_caps, "agents": wf_agents}
+                   "max_runs": workflow.max_runs, "capabilities": wf_caps, "agents": wf_agents,
+                   "options": dict(workflow.values)}
         if wf_agents and not bool(getattr(settings, "llm_enabled", True)):
             warnings.append(f"workflow {workflow.id}: {len(wf_agents)} agent step(s) need a model and will be skipped "
                             "because the LLM is off")

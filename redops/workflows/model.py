@@ -10,12 +10,30 @@ MAX_NODES = 100
 MAX_DEPTH = 6
 MAX_ITEMS_CAP = 50          # foreach max_items
 MAX_ROUNDS_CAP = 10         # repeat_until max_rounds
+MAX_OPTIONS = 10            # declared options per file
+MAX_LIST_ITEMS = 20         # items in a list option
+MAX_OPTION_TEXT = 100       # characters in a text option value
 MAX_TOTAL_RUNS = 500        # most capability runs one workflow may ever ask for
 AGENT_ITERATIONS_CAP = 10   # agent max_iterations: model replies one narrow agent may use
 AGENT_TOOL_CALLS_CAP = 20   # agent max_tool_calls: capability runs one narrow agent may cause
 AGENT_MAX_CAPABILITIES = 6  # capabilities one narrow agent may be given
 AGENT_MAX_KNOWLEDGE = 3     # knowledge packs one narrow agent may be given
 AGENT_TEXT_LIMIT = 300      # characters of objective and done_when
+
+
+@dataclass
+class Param:
+    """One declared option of a workflow: a parameter the operator or the model may set when it starts."""
+    name: str
+    type: str                            # int | string | bool | list
+    of: str = ""                         # list items: int | string
+    default: Any = None
+    required: bool = False               # no default: the caller must give a value
+    description: str = ""
+    choices: tuple = ()                  # allowed values (string, or the items of a string list)
+    min: int | None = None               # int, or the items of an int list
+    max: int | None = None
+    max_items: int = 10                  # list
 
 
 @dataclass
@@ -76,6 +94,8 @@ class Workflow:
     max_runs: int                        # most capability runs this file can ever cause
     source: str = ""
     sha256: str = ""                     # of the file text: what an operator approved is what runs
+    params: dict = field(default_factory=dict)    # declared options: name -> Param
+    values: dict = field(default_factory=dict)    # the options this run uses (defaults filled in), see options.bind
 
 
 def walk(nodes: list[Node]):

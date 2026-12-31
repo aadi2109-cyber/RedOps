@@ -42,6 +42,47 @@ Two more kinds of entry run other entries repeatedly (three complete examples ar
     do: [{capability: vuln_scan, with: {severity: "{round.value}"}}]
 ```
 
+## Options
+
+A workflow can declare options, so the same file serves different runs (other ports, another severity) without being
+edited:
+
+```yaml
+options:
+  web_ports:
+    type: list            # int | string | bool | list
+    of: int               # list items: int | string
+    min: 1
+    max: 65535
+    max_items: 10         # at most 20
+    default: [80, 443]    # or  required: true  (no default)
+    description: Ports to scan for web services
+  level: {type: string, choices: [medium, high], default: high}
+  deep:  {type: bool, default: false}
+steps:
+  - capability: port_scan
+    with: {ports: "{opt.web_ports}"}              # a whole-value placeholder keeps the list
+    then:
+      - capability: vuln_scan
+        when: "opt.deep and any(type='open_port', port=opt.web_ports)"
+        with: {severity: "{opt.level}"}
+```
+
+- Steps read `{opt.NAME}` in `with:`, and conditions read `opt.NAME`. A name the file does not declare is refused when
+  the file loads.
+- At most 10 options. Text values are short plain text (letters, digits, space and `. , : / @ + = - _`, at most 100
+  characters); numbers and list items keep their `min`/`max`; `choices` limits a text value. The default is checked
+  with the same rules at load time.
+- **By the operator:** `--workflow-option NAME=VALUE` (repeatable) on `redops plan` and `redops start`; lists are
+  comma-separated (`web_ports=80,8080`). A bad or unknown option, or a missing required one, ends the command with
+  exit 2. The plan lists the values, and the plan digest covers them, so you confirm exactly what runs.
+- **By the model:** the prompt lists each option with its type and default, and the reply is
+  `{"workflow": "<id>", "options": {...}}`. A bad value comes back with the reason and what the workflow declares.
+  The same workflow with different options is not a repeat for `LoopGuard`.
+- What an option cannot do: change scope, approvals, loop ceilings, run counts or the target (ceilings are numbers in
+  the file, and `with:` keys still come from the capability's allowlist). A value reaches a capability only through
+  `with:`, so the capability's own shape check applies to it, then the engine's cleaning.
+
 ## Agent steps
 
 Most steps are plain capabilities; where a job needs judgement, an `agent:` step hands one narrow job to the model:

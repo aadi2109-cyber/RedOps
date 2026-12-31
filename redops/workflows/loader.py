@@ -32,6 +32,7 @@ from typing import Any
 import yaml
 
 from redops.workflows import expr
+from redops.workflows.options import default_values, parse_params
 from redops.workflows.model import (
     AGENT_ITERATIONS_CAP, AGENT_MAX_CAPABILITIES, AGENT_MAX_KNOWLEDGE, AGENT_TEXT_LIMIT, AGENT_TOOL_CALLS_CAP,
     MAX_DEPTH, MAX_FILE_BYTES, MAX_ITEMS_CAP, MAX_NODES, MAX_ROUNDS_CAP, MAX_TOTAL_RUNS,
@@ -46,7 +47,7 @@ _AGENT_KEYS = _COMMON | {"agent", "done_when", "capabilities", "knowledge", "max
                          "then", "on_failure"}
 _FOREACH_KEYS = _COMMON | {"foreach", "as", "max_items", "do"}
 _REPEAT_KEYS = _COMMON | {"repeat_until", "max_rounds", "values", "do"}
-_TOP_KEYS = {"id", "info", "steps"}
+_TOP_KEYS = {"id", "info", "options", "steps"}
 
 
 class WorkflowError(ValueError):
@@ -82,6 +83,7 @@ class _Loader:
         self.check_tools = check_tools
         self.count = 0
         self.ids: set[str] = set()
+        self.params: dict = {}
 
     def fail(self, where: str, msg: str) -> WorkflowError:
         return WorkflowError(f"{self.source}: {where}: {msg}")
@@ -99,16 +101,17 @@ class _Loader:
         info = data.get("info") or {}
         if not isinstance(info, dict) or set(info) - {"name", "description"}:
             raise self.fail("info", "may only hold name and description")
+        self.params = parse_params(data.get("options"), self.fail)
         steps = data.get("steps")
         if not isinstance(steps, list) or not steps:
             raise self.fail("steps", "needs a non-empty list")
-        nodes = self.nodes(steps, "steps", scope=frozenset({"steps"}), depth=1)
+        nodes = self.nodes(steps, "steps", scope=frozenset({"steps", "opt"}), depth=1)
         self.check_step_refs(nodes)
         runs = _bound(nodes)
         if runs > MAX_TOTAL_RUNS:
             raise self.fail("file", f"could cause up to {runs} capability runs; the limit is {MAX_TOTAL_RUNS}")
-        return Workflow(wid, str(info.get("name") or wid), str(info.get("description") or ""),
-                        nodes, runs, self.source)
+        return Workflow(wid, str(info.get("name") or wid), str(info.get("description") or ""), nodes, runs,
+                        self.source, params=self.params, values=default_values(self.params))
 
     def check_step_refs(self, nodes: list[Node]) -> None:
         """``steps.<id>`` in a condition must name a capability step of this file."""
@@ -117,6 +120,9 @@ class _Loader:
             trees = [t for t in (n.when, getattr(n, "until", None)) if t is not None]
             for tree in trees:
                 for path in expr.ref_paths(tree):
+                    if path[0] == "opt" and (len(path) != 2 or path[1] not in self.params):
+                        raise self.fail(f"{n.id}", f"{'.'.join(path)}: use opt.<name> with a declared option "
+                                                   f"(declared: {sorted(self.params) or 'none'})")
                     if path[0] == "steps" and (len(path) < 3 or path[1] not in step_ids
                                                or path[2] not in ("ok", "status", "findings", "ran")):
                         raise self.fail(f"{n.id}", f"{'.'.join(path)}: use steps.<step id>.ok, .status, .findings "
@@ -264,7 +270,13 @@ class _Loader:
     def check_placeholders(self, value: Any, where: str, scope: frozenset) -> None:
         if isinstance(value, str):
             for m in _PLACEHOLDER.finditer(value):
-                root = m.group(1).split(".")[0]
+                parts = m.group(1).split(".")
+                root = parts[0]
+                if root == "opt" and "opt" in scope:
+                    if len(parts) != 2 or parts[1] not in self.params:
+                        raise self.fail(where, f"{{{m.group(1)}}}: use {{opt.<name>}} with a declared option "
+                                               f"(declared: {sorted(self.params) or 'none'})")
+                    continue
                 if root not in scope or root == "steps":
                     raise self.fail(where, f"{{{m.group(1)}}}: {root!r} is not a loop variable here "
                                            f"(available: {sorted(scope - {'steps'}) or 'none'})")
@@ -288,8 +300,8 @@ class _Loader:
         if not (isinstance(query, expr.Call) and query.func == "findings"):
             raise self.fail(label + " foreach", "must be a findings(...) call, for example findings(type='web_host')")
         var = raw.get("as", "item")
-        if not isinstance(var, str) or not re.match(r"^[a-z][a-z0-9_]*$", var) or var in ("steps", "round"):
-            raise self.fail(label, "as: needs a lowercase variable name other than steps or round")
+        if not isinstance(var, str) or not re.match(r"^[a-z][a-z0-9_]*$", var) or var in ("steps", "round", "opt"):
+            raise self.fail(label, "as: needs a lowercase variable name other than steps, round or opt")
         maxi = self.ceiling(raw, "max_items", MAX_ITEMS_CAP, label)
         body = self.nodes(raw.get("do"), label + " do", scope | {var}, depth + 1)
         return Foreach(**common, query=query, query_text=text, var=var, max_items=maxi, body=body)

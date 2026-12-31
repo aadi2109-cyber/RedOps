@@ -22,6 +22,7 @@ from redops.adapters.results import USABLE_STATUSES
 from redops.core.task_contract import LoopGuard, TaskContractError, validate_llm_options
 from redops.workflows import expr
 from redops.workflows.model import Agent, Foreach, Node, Repeat, Step, Workflow
+from redops.workflows.options import missing
 
 logger = logging.getLogger(__name__)
 AgentCall = Callable[[Agent, int], Awaitable[Any]]   # (node, most capability runs it may cause) -> ObjectiveReport | None
@@ -107,8 +108,14 @@ class WorkflowRunner:
         self._result = WorkflowResult(wf.id)
         self._steps = {n.id: {"status": "not_run", "ok": False, "ran": False, "findings": 0}
                        for n in walk(wf.steps) if isinstance(n, (Step, Agent))}
+        absent = missing(wf)
+        if absent:      # the callers bind first and refuse; this keeps a direct caller from running without them
+            self._result.status = "stopped"
+            self._result.stop_reason = f"required option(s) not set: {', '.join(absent)}"
+            self._note(wf.id, "workflow", "stopped", detail=self._result.stop_reason)
+            return self._result
         try:
-            await self._nodes(wf.steps, wf.id, {})
+            await self._nodes(wf.steps, wf.id, {"opt": dict(wf.values)})
         except _Stop as stop:
             self._result.status, self._result.stop_reason = "stopped", str(stop)
             self._note(wf.id, "workflow", "stopped", detail=str(stop))

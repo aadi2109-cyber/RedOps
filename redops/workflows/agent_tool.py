@@ -21,6 +21,7 @@ from redops.workflows.describe import describe  # noqa: F401  (re-exported for c
 from redops.workflows.findings import StoreFindings
 from redops.workflows.loader import WorkflowError
 from redops.workflows.model import Step, walk
+from redops.workflows.options import OptionError, bind, describe_param
 from redops.workflows.runner import WorkflowResult, WorkflowRunner
 
 logger = logging.getLogger(__name__)
@@ -67,11 +68,13 @@ def render_block(reg: wf_registry.Registry, *, proposals_enabled: bool) -> str:
         return ""
     lines: list[str] = []
     if reg.workflows:
-        lines.append('WORKFLOWS (each runs several tools for you in one action; reply {"workflow": "<id>"}):')
+        lines.append('WORKFLOWS (each runs several tools for you in one action; reply {"workflow": "<id>"}, adding "options": {...} for the options listed):')
         for wf in reg.workflows.values():
             caps = sorted({n.capability for n in walk(wf.steps) if isinstance(n, Step)})
             desc = sanitize_untrusted(wf.description or wf.name, 160)
             lines.append(f"  {wf.id}: {desc} (at most {wf.max_runs} runs; uses {', '.join(caps)})")
+            for p in wf.params.values():
+                lines.append(f"      option {describe_param(p)}")
     if proposals_enabled:
         lines.append(_FORMAT_HELP.format())
     return "\n".join(lines) + "\n"
@@ -117,8 +120,8 @@ class WorkflowTool:
     ) -> Outcome:
         if "propose_workflow" in choice:
             return self._propose(choice["propose_workflow"], engagement_id)
-        return await self._run(choice.get("workflow"), engagement, target_type, engagement_id, target, guard,
-                               is_cancelled)
+        return await self._run(choice.get("workflow"), choice.get("options"), engagement, target_type, engagement_id,
+                               target, guard, is_cancelled)
 
     # ── proposing ──────────────────────────────────────────────────────────
     def _propose(self, text: Any, engagement_id: str) -> Outcome:
@@ -144,7 +147,7 @@ class WorkflowTool:
                        "Continue with the tools and workflows that are available now.", "workflow:proposed")
 
     # ── running ────────────────────────────────────────────────────────────
-    async def _run(self, workflow_id: Any, engagement, target_type, engagement_id: str, target: str,
+    async def _run(self, workflow_id: Any, options: Any, engagement, target_type, engagement_id: str, target: str,
                    guard: LoopGuard, is_cancelled) -> Outcome:
         reg = self.registry()
         wf = reg.get(workflow_id) if isinstance(workflow_id, str) else None
@@ -153,7 +156,16 @@ class WorkflowTool:
             shown = sanitize_untrusted(str(workflow_id), 60)
             return Outcome(f"Your reply was rejected: {shown!r} is not an installed workflow. "
                            f"Installed workflows: {known}.", "workflow:unknown", rejected=True)
-        refusal = guard.admit(f"workflow:{wf.id}", target, {})
+        try:
+            if options is not None and not isinstance(options, dict):
+                raise OptionError('"options" must be an object')
+            wf = bind(wf, options)
+        except OptionError as exc:
+            declared = "; ".join(describe_param(p) for p in wf.params.values()) or "none"
+            return Outcome(f"Your reply was rejected: {sanitize_untrusted(str(exc), 300)}. "
+                           f"Options of {wf.id}: {sanitize_untrusted(declared, 400)}.", "workflow:bad-options",
+                           rejected=True)
+        refusal = guard.admit(f"workflow:{wf.id}", target, dict(wf.values))
         if refusal:
             return Outcome(f"workflow {wf.id} was not run: {sanitize_untrusted(refusal, 300)}",
                            f"workflow:{wf.id}:loop_guard", rejected=True)
