@@ -45,6 +45,15 @@ class ReportFinding:
         return bool(self.evidence.get("needs_confirmation"))
 
     @property
+    def model_suggested(self) -> bool:
+        """The model's own claim (cites tool findings, not confirmed by any tool run)."""
+        return self.type == "model_suggestion" or bool(self.evidence.get("model_suggested"))
+
+    @property
+    def cited(self) -> list[str]:
+        return [str(i) for i in (self.evidence.get("cited") or [])]
+
+    @property
     def group(self) -> str:
         """"surface" for plain facts, "issue" for anything a tester should look at."""
         if self.severity == "info" and self.type in SURFACE_TYPES and not self.needs_confirmation:
@@ -237,6 +246,8 @@ def _finding_dict(f: ReportFinding) -> dict[str, Any]:
         "type": f.type,
         "group": f.group,
         "confirmed": not f.needs_confirmation,
+        "model_suggested": f.model_suggested,
+        "cited": f.cited,
         "target": f.target,
         "port": f.port,
         "path": f.path,
@@ -372,10 +383,13 @@ class MarkdownReporter:
     def _summary(self, r: EngagementReport, out: list[str]) -> None:
         issues = r.issues
         confirmed = [f for f in issues if not f.needs_confirmation]
+        suggested = [f for f in issues if f.model_suggested]
+        passive = len(issues) - len(confirmed) - len(suggested)
         out += ["## Summary", "",
                 f"{len(issues)} finding(s) to work on ({len(confirmed)} reported by the tool, "
-                f"{len(issues) - len(confirmed)} passive candidate(s) not confirmed) and "
-                f"{len(r.surface)} attack-surface fact(s).", ""]
+                f"{passive} passive candidate(s) not confirmed"
+                + (f", {len(suggested)} suggested by the model, not confirmed" if suggested else "")
+                + f") and {len(r.surface)} attack-surface fact(s).", ""]
         counts: dict[str, int] = {}
         for f in issues:
             counts[f.severity] = counts.get(f.severity, 0) + 1
@@ -400,11 +414,19 @@ class MarkdownReporter:
                     f"- **Type:** `{f.type}` · **State:** {f.state}"]
             if f.cve_id:
                 out.append(f"- **CVE:** {f.cve_id}")
-            if f.needs_confirmation:
+            if f.model_suggested:
+                hashes = f.evidence.get("cited_evidence") or {}
+                out.append("- **Suggested by the model, not confirmed.** No tool run reported this; it is the "
+                           "model's reading of the findings below. Verify it before reporting it.")
+                out.append("- **Cites:** " + ", ".join(
+                    f"`[{i[:8]}]`" + (f" (evidence sha256 `{str(hashes[i])[:16]}…`)" if hashes.get(i) else "")
+                    for i in f.cited))
+            elif f.needs_confirmation:
                 out.append(f"- **Confidence:** {f.evidence.get('confidence', 'LOW')}: passive candidate from "
                            "captured traffic, **not confirmed**. Verify it before reporting it.")
-            out.append(f"- **Found by:** `{f.producing_tool}`" + (f" {f.tool_version}" if f.tool_version else "")
-                       + (f" ({f.capability})" if f.capability else ""))
+            if not f.model_suggested:
+                out.append(f"- **Found by:** `{f.producing_tool}`" + (f" {f.tool_version}" if f.tool_version else "")
+                           + (f" ({f.capability})" if f.capability else ""))
             if f.recheck:
                 opts = json.dumps(redact(f.recheck.get("options") or {}), default=str)
                 out.append(f"- **Look again:** re-run `{f.recheck.get('capability') or f.recheck.get('tool')}` "

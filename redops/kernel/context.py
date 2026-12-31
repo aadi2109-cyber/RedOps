@@ -31,26 +31,34 @@ class SurfaceLine:
     ftype: str
     text: str            # already sanitized, one line
     count: int = 1
+    ref: str = ""        # short id of the newest finding on this line, so the model can cite it as evidence
 
     def render(self, safe_type: str) -> str:
         suffix = f" (x{self.count})" if self.count > 1 else ""
-        return f"  [{safe_type}] {self.text}{suffix}"
+        mark = f" #{self.ref}" if self.ref else ""
+        return f"  [{safe_type}] {self.text}{suffix}{mark}"
 
 
 def collapse(findings: Iterable, compact: Callable[[str, object], str], sanitize: Callable[[object], str],
-             sanitize_type: Callable[[str], str]) -> dict[str, list[SurfaceLine]]:
-    """Group findings by type, merge identical lines into one with a count, newest first."""
-    by_type: dict[str, dict[str, int]] = {}
+             sanitize_type: Callable[[str], str], ref_for: Callable[[object], str] | None = None,
+             ) -> dict[str, list[SurfaceLine]]:
+    """Group findings by type, merge identical lines into one with a count, newest first.
+
+    ``ref_for`` (optional) gives the short id to show on a line ("" for none); a collapsed line shows the id of its
+    newest finding."""
+    by_type: dict[str, dict[str, list]] = {}
     for finding in findings:                                   # insertion order: oldest first
         ftype = getattr(finding, "type", "unknown") or "unknown"
         line = sanitize(compact(ftype, finding))
-        counts = by_type.setdefault(ftype, {})
-        counts[line] = counts.get(line, 0) + 1
+        entry = by_type.setdefault(ftype, {}).setdefault(line, [0, ""])
+        entry[0] += 1
+        if ref_for is not None:
+            entry[1] = ref_for(finding) or entry[1]
     grouped: dict[str, list[SurfaceLine]] = {}
     for ftype, counts in by_type.items():
         safe = sanitize_type(ftype)
         # the dict keeps first-seen order; reverse it so the newest distinct line leads
-        grouped[ftype] = [SurfaceLine(safe, text, n) for text, n in reversed(list(counts.items()))]
+        grouped[ftype] = [SurfaceLine(safe, text, n, ref) for text, (n, ref) in reversed(list(counts.items()))]
     return grouped
 
 

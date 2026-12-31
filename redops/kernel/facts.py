@@ -389,6 +389,13 @@ class FactStore:
             result.setdefault(cap_id, []).append(status)
         return result
 
+    @staticmethod
+    def _citable_ref(f) -> str:
+        """The short id the model may cite: a tool-produced finding's, never a model suggestion's."""
+        if (getattr(f, "type", "") or "") == "model_suggestion":
+            return ""
+        return str(getattr(f, "finding_id", "") or "")[:8]
+
     def _compact_finding(self, ftype: str, f) -> str:
         ev = getattr(f, "evidence", {}) or {}
         if isinstance(ev, str):
@@ -436,13 +443,15 @@ class FactStore:
         self, max_tokens: int = 4000, engagement_id: str | None = None, *,
         focus_types: Iterable[str] = (), recent_actions: Sequence[str] = (),
         earlier_objectives: Sequence[str] = (), counter: TokenCounter | None = None,
+        finding_refs: bool = False,
     ) -> PlanningContext:
         """The text the agent's model reads about this engagement, within ``max_tokens``.
 
         ``focus_types`` are finding types the current objective can produce (shown first and with
         more lines), ``recent_actions`` the agent's last few actions with their results and
         ``earlier_objectives`` how the objectives before this one ended. The last two are
-        engine-written but may carry tool text, so they are sanitized here. See kernel/context.py.
+        engine-written but may carry tool text, so they are sanitized here. ``finding_refs`` shows a short
+        ``#id`` beside each line the model may cite as evidence (tool-produced findings only). See kernel/context.py.
         """
         # Scope to one engagement: findings from earlier targets must not steer the LLM.
         runs = self.get_capability_run_history(engagement_id=engagement_id)
@@ -471,6 +480,7 @@ class FactStore:
             all_findings, self._compact_finding, sanitize_untrusted,
             # ftype is a controlled vocabulary; the finding-derived line is not.
             lambda ftype: sanitize_untrusted(ftype, max_len=40),
+            ref_for=self._citable_ref if finding_refs else None,
         )
 
         head = f"CAPABILITY RUNS:\n{cap_section}\n"
