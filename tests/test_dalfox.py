@@ -34,7 +34,8 @@ class TestCommand(unittest.TestCase):
             captured["command"] = command
             return subprocess.CompletedProcess(command, 0, "", "")
 
-        with mock.patch.object(DalfoxAdapter, "run_command", side_effect=fake):
+        with mock.patch.object(DalfoxAdapter, "run_command", side_effect=fake), \
+             mock.patch("redops.adapters.exploitation.dalfox.shutil.which", return_value="/usr/bin/dalfox"):
             a.execute(target, options)
         a.cleanup()
         return captured
