@@ -325,6 +325,35 @@ def test_the_updater_main_writes_the_lock_and_returns_1_on_failure(updater, tmp_
         updater.main(["--lock", str(path), "ghost"], get=get_from({}))
 
 
+def test_hand_pinned_tools_are_skipped_by_the_weekly_upgrade_but_still_pinnable_by_name(updater, capsys):
+    lk = lock_with(amass={"repo": "o/amass", "archive": "zip", "version": "4.2.0", "assets": {}},
+                   t={"repo": "o/t", "archive": "zip", "version": "1.0.0", "assets": {}})
+    new, errors = updater.update(lk, [], {}, True, get_from(release()))        # --upgrade, nothing named
+    assert errors == []                                                          # no download was even tried for amass
+    assert new["tools"]["amass"]["version"] == "4.2.0" and new["tools"]["t"]["version"] == "2.0.0"
+    assert "amass: skipped, pinned by hand" in capsys.readouterr().out
+    named, errors = updater.update(lk, ["amass"], {}, True, get_from({}))        # asked for by name: it is tried
+    assert errors and errors[0].startswith("amass:")
+
+
+def test_the_hand_pinned_list_matches_the_lock_so_nothing_else_can_silently_break_the_weekly_run(updater):
+    tools = json.loads((ROOT / "redops" / "toolchain" / "tools.lock.json").read_text())["tools"]
+    assert set(updater.HAND_PINNED) <= set(tools)
+    for name, entry in tools.items():
+        if name in updater.HAND_PINNED:
+            continue
+        for plat, asset in entry["assets"].items():
+            expected = f"{name}_{entry['version']}_{plat.replace('-', '_')}.{entry['archive']}"
+            assert asset["url"].rsplit("/", 1)[1] == expected, (
+                f"{name} does not follow the updater's asset naming; add it to HAND_PINNED in scripts/update_tools_lock.py")
+
+
+def test_the_workflow_still_opens_a_pull_request_when_one_tool_fails_and_then_fails_the_job():
+    wf = (ROOT / ".github" / "workflows" / "update-tools-lock.yml").read_text()
+    assert "id: pin" in wf and "|| status=$?" in wf and "steps.pin.outputs.status != '0'" in wf
+    assert wf.index("gh pr create") < wf.index("steps.pin.outputs.status != '0'")      # the PR comes first
+
+
 def test_the_workflow_and_dockerfile_exist_and_use_the_lock():
     wf = (ROOT / ".github" / "workflows" / "update-tools-lock.yml").read_text()
     assert "scripts/update_tools_lock.py" in wf and "gh pr create" in wf and "git push --force-with-lease" in wf
