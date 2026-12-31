@@ -305,7 +305,7 @@ def test_agent_loop_runs_the_attached_workflow_first_and_reports_it():
     from redops.core.agent_loop import AgentLoop
 
     loop = AgentLoop.__new__(AgentLoop)
-    loop._aborted = False
+    loop._aborted, loop._cyber_agent = False, None
     loop._planner, loop._engine, loop._memory = object(), object(), object()
     wf = load_text(GOOD_YAML, check_tools=False)
     events = []
@@ -324,7 +324,7 @@ def test_a_workflow_that_crashes_is_reported_and_does_not_end_the_engagement():
     from redops.core.agent_loop import AgentLoop
 
     loop = AgentLoop.__new__(AgentLoop)
-    loop._aborted = False
+    loop._aborted, loop._cyber_agent = False, None
     loop._planner, loop._engine, loop._memory = object(), object(), object()
     loop.set_workflow(load_text(GOOD_YAML, check_tools=False))
     view = ListFindings()

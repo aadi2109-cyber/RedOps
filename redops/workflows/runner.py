@@ -16,14 +16,15 @@ import logging
 import re
 from dataclasses import dataclass, field
 from types import SimpleNamespace
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 
 from redops.adapters.results import USABLE_STATUSES
 from redops.core.task_contract import LoopGuard, TaskContractError, validate_llm_options
 from redops.workflows import expr
-from redops.workflows.model import Foreach, Node, Repeat, Step, Workflow
+from redops.workflows.model import Agent, Foreach, Node, Repeat, Step, Workflow
 
 logger = logging.getLogger(__name__)
+AgentCall = Callable[[Agent, int], Awaitable[Any]]   # (node, most capability runs it may cause) -> ObjectiveReport | None
 _WHOLE = re.compile(r"^\{([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)\}$")
 _ANY = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)\}")
 
@@ -51,7 +52,7 @@ class WorkflowResult:
     def counts(self) -> dict[str, int]:
         out: dict[str, int] = {}
         for r in self.records:
-            if r.kind == "step":
+            if r.kind in ("step", "agent"):
                 key = "ok" if r.status in USABLE_STATUSES else r.status
                 out[key] = out.get(key, 0) + 1
         return out
@@ -64,7 +65,7 @@ class WorkflowResult:
         for r in self.records:
             what = f"{r.capability}{' via ' + r.tool if r.tool else ''}" if r.kind == "step" else r.kind
             more = f" - {r.detail}" if r.detail else ""
-            n = f", {r.findings} findings" if r.kind == "step" and r.findings else ""
+            n = f", {r.findings} findings" if r.kind in ("step", "agent") and r.findings else ""
             lines.append(f"  [{r.status}] {r.path}: {what}{n}{more}")
         return "\n".join(lines)
 
@@ -83,6 +84,7 @@ class WorkflowRunner:
         self, executor, findings, *, engagement, target_type, engagement_id: str,
         guard: LoopGuard | None = None, record: Callable[..., None] | None = None,
         is_cancelled: Callable[[], bool] | None = None,
+        agent: AgentCall | None = None, agent_off: str = "",
     ) -> None:
         self._executor = executor
         self._findings = findings
@@ -92,6 +94,9 @@ class WorkflowRunner:
         self._guard = guard
         self._audit = record
         self._cancelled = is_cancelled or (lambda: False)
+        # None: agent steps are skipped and the record says why (no model for this run, or a workflow the model called)
+        self._agent = agent
+        self._agent_off = agent_off or "no model is available to run an agent step here"
         self._result: WorkflowResult
         self._wf: Workflow
         self._steps: dict[str, dict]
@@ -101,7 +106,7 @@ class WorkflowRunner:
         self._wf = wf
         self._result = WorkflowResult(wf.id)
         self._steps = {n.id: {"status": "not_run", "ok": False, "ran": False, "findings": 0}
-                       for n in walk(wf.steps) if isinstance(n, Step)}
+                       for n in walk(wf.steps) if isinstance(n, (Step, Agent))}
         try:
             await self._nodes(wf.steps, wf.id, {})
         except _Stop as stop:
@@ -152,6 +157,8 @@ class WorkflowRunner:
                 return
         if isinstance(n, Step):
             await self._step(n, path, names)
+        elif isinstance(n, Agent):
+            await self._run_agent(n, path, names)
         elif isinstance(n, Foreach):
             await self._foreach(n, path, names)
         elif isinstance(n, Repeat):
@@ -235,4 +242,35 @@ class WorkflowRunner:
         self._result.findings.extend(result.findings)
         self._steps[n.id] = {"status": status, "ok": ok, "ran": True, "findings": count}
         self._note(path, "step", status, findings=count, detail="" if ok else str(result.error or ""), **meta)
+        await self._nodes(n.then if ok else n.on_failure, path + (" then" if ok else " on_failure"), names)
+
+    # one narrow agent ------------------------------------------------------
+    async def _run_agent(self, n: Agent, path: str, names: dict) -> None:
+        meta = dict(capability=", ".join(n.capabilities))
+        if self._agent is None:
+            self._steps[n.id] = {"status": "skipped", "ok": False, "ran": False, "findings": 0}
+            self._note(path, "agent", "skipped", detail=self._agent_off, **meta)
+            return
+        left = self._wf.max_runs - self._result.runs
+        if left <= 0:
+            raise _Stop(f"run ceiling reached ({self._wf.max_runs})")
+        try:
+            report = await self._agent(n, min(n.max_tool_calls, left))
+        except Exception as exc:  # noqa: BLE001 - one bad agent must not end the workflow silently
+            logger.warning("workflow agent %s raised", path, exc_info=True)
+            self._steps[n.id] = {"status": "error", "ok": False, "ran": True, "findings": 0}
+            self._note(path, "agent", "error", detail=f"{type(exc).__name__}: {exc}", **meta)
+            await self._nodes(n.on_failure, path + " on_failure", names)
+            return
+        if report is None:
+            self._steps[n.id] = {"status": "skipped", "ok": False, "ran": False, "findings": 0}
+            self._note(path, "agent", "skipped", detail="the model could not be used for this step", **meta)
+            return
+        # tools the agent actually ran count toward the file's run ceiling
+        self._result.runs += sum(1 for t in report.tool_calls if not t.endswith((":rejected", ":unavailable")))
+        ok = report.status == "completed"
+        status = "success" if ok else (report.status if report.status in ("skipped",) else "failed")
+        count = int(report.findings_count)
+        self._steps[n.id] = {"status": status, "ok": ok, "ran": True, "findings": count}
+        self._note(path, "agent", status, findings=count, detail=str(report.summary or "")[:300], **meta)
         await self._nodes(n.then if ok else n.on_failure, path + (" then" if ok else " on_failure"), names)

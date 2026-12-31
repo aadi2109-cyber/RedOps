@@ -189,7 +189,11 @@ def parse_names(value: object) -> list[str]:
 
 def selected(settings: object, catalog: Catalog | None = None) -> list[Pack]:
     """The packs the operator chose for this engagement. Raises KnowledgeError naming any that cannot be used."""
-    names = parse_names(getattr(settings, "knowledge_packs", ""))
+    return select_names(parse_names(getattr(settings, "knowledge_packs", "")), catalog)
+
+
+def select_names(names: list[str], catalog: Catalog | None = None) -> list[Pack]:
+    """The packs called ``names``. Raises KnowledgeError naming any that cannot be used."""
     if not names:
         return []
     catalog = catalog or discover()

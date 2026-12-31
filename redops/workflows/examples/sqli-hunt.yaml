@@ -1,0 +1,27 @@
+# Example workflow with a narrow agent: find the web hosts and their forms with plain capabilities, then give the
+# model one focused job on the forms, with its own notes and hard ceilings. Without a model the agent step is
+# skipped and the rest still runs.
+# Check it with:  redops workflow validate redops/workflows/examples/sqli-hunt.yaml
+id: sqli-hunt
+info:
+  name: SQL injection hunt
+  description: Probe web hosts and crawl forms, then let the model look for error-based SQL injection in them.
+steps:
+  - id: ports
+    capability: port_scan
+    then:
+      - id: probe
+        capability: http_probe
+        when: "any(type='open_port', port=[80, 443, 8080, 8443])"
+        then:
+          - id: forms
+            capability: web_param_discovery
+            then:
+              - id: sqli
+                agent: Find and confirm error-based SQL injection in the discovered forms and parameters
+                done_when: one injection is confirmed, or every discovered parameter has been tried
+                when: "count(type='web_form') > 0"
+                capabilities: [web_vuln_scan, vuln_scan]
+                knowledge: [error-based-sqli]
+                max_iterations: 6
+                max_tool_calls: 8

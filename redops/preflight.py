@@ -14,6 +14,8 @@ explicit operator confirmation.
 """
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import hashlib
 import ipaddress
 import json
@@ -124,6 +126,10 @@ class PreflightPlan:
         if self.workflow:
             wf = self.workflow
             lines.append(f"  workflow         : {wf['id']} (file sha256 {wf['sha256'][:16]}, at most {wf['max_runs']} capability runs)")
+            for ag in wf.get("agents", []):
+                notes = f"; notes: {', '.join(ag['knowledge'])}" if ag["knowledge"] else ""
+                lines.append(f"    - MODEL AGENT {ag['id']}: {ag['objective']!r} may run {', '.join(ag['capabilities'])} "
+                             f"(at most {ag['max_iterations']} replies, {ag['max_tool_calls']} runs{notes})")
             for c in wf["capabilities"]:
                 kind = "active " if c["active"] else "passive"
                 lines.append(f"    - {c['id']:<20} {kind} noise={c['noise']:<6} ports={c['ports']}"
@@ -254,20 +260,34 @@ def build_preflight(*, target: str, scope_definition, runbook, settings=None,
 
     wf_plan: dict = {}
     if workflow is not None:
-        from redops.workflows.model import Step, walk
+        from redops.workflows.model import Agent, Step, walk
         seen: set[tuple[str, str]] = set()
         wf_caps: list[dict] = []
+        wf_agents: list[dict] = []
+        wanted: list[tuple[str, str]] = []
         for node in walk(workflow.steps):
-            if not isinstance(node, Step) or (node.capability, node.tool) in seen:
+            if isinstance(node, Agent):
+                wf_agents.append({"id": node.id, "objective": node.objective, "capabilities": node.capabilities,
+                                  "knowledge": node.knowledge, "max_iterations": node.max_iterations,
+                                  "max_tool_calls": node.max_tool_calls})
+                wanted += [(c, "") for c in node.capabilities]
+            elif isinstance(node, Step):
+                wanted.append((node.capability, node.tool))
+        for cap_id, tool in wanted:
+            if (cap_id, tool) in seen:
                 continue
-            seen.add((node.capability, node.tool))
+            seen.add((cap_id, tool))
+            node = SimpleNamespace(capability=cap_id, tool=tool)
             cap = CAPABILITY_REGISTRY[node.capability]
             ports, blocked = _effective_ports(cap, allowed_ports, enforce_ports)
             wf_caps.append({"id": cap.id, "name": cap.name, "phase": cap.phase, "active": cap.opsec_min != "SILENT",
                             "noise": cap.noise_level, "gated": cap.phase in gated, "ports": ports,
                             "blocked": blocked, "tool": node.tool})
         wf_plan = {"id": workflow.id, "name": workflow.name, "source": workflow.source, "sha256": workflow.sha256,
-                   "max_runs": workflow.max_runs, "capabilities": wf_caps}
+                   "max_runs": workflow.max_runs, "capabilities": wf_caps, "agents": wf_agents}
+        if wf_agents and not bool(getattr(settings, "llm_enabled", True)):
+            warnings.append(f"workflow {workflow.id}: {len(wf_agents)} agent step(s) need a model and will be skipped "
+                            "because the LLM is off")
         for wc in wf_caps:
             if wc["blocked"]:
                 warnings.append(f"workflow {workflow.id}: {wc['id']}: {wc['blocked']}")
