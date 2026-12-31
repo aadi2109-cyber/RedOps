@@ -179,6 +179,23 @@ def sanitize_options(capability_id: str, options: dict, opsec_level: str) -> lis
             options["risk"], n = clean_int_range(options["risk"], 1, 3, 1)
             notes += n
 
+    elif capability_id == "custom_request":
+        path, n = clean_url_path(options.get("path", "/"))
+        options["path"] = path
+        notes += n
+        if "method" in options:
+            method = str(options["method"]).upper()
+            if method not in {"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"}:
+                notes.append(f"dropped unsafe method {options['method']!r} -> GET")
+                method = "GET"
+            options["method"] = method
+        if isinstance(options.get("headers"), dict):
+            dropped = [k for k in options["headers"] if str(k).strip().lower() in ("host", "content-length")]
+            for k in dropped:
+                options["headers"].pop(k, None)
+            if dropped:
+                notes.append(f"dropped caller-supplied header(s) {dropped} (fixed by the scoped client)")
+
     elif capability_id == "web_param_discovery":
         if isinstance(options.get("urls"), list):
             before = len(options["urls"])

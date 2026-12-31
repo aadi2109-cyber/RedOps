@@ -30,12 +30,13 @@ TARGET_CAPABILITY_MAP: dict[str, list[str]] = {
     TargetType.DOMAIN: [
         "subdomain_enum", "dns_resolution", "port_scan", "http_probe",
         "web_path_discovery", "web_param_discovery", "vuln_scan", "web_vuln_scan",
-        "http_traffic_analysis", "client_asset_analysis", "cve_correlation", "exploitation", "post_exploitation",
+        "http_traffic_analysis", "client_asset_analysis", "cve_correlation", "exploitation",
+        "custom_request", "post_exploitation",
     ],
     TargetType.IP: [
         "port_scan", "http_probe", "web_path_discovery", "web_param_discovery", "vuln_scan",
         "web_vuln_scan", "http_traffic_analysis", "client_asset_analysis", "cve_correlation", "exploitation",
-        "post_exploitation",
+        "custom_request", "post_exploitation",
     ],
     TargetType.CIDR: [
         "host_discovery", "port_scan", "vuln_scan",
@@ -44,6 +45,7 @@ TARGET_CAPABILITY_MAP: dict[str, list[str]] = {
     TargetType.URL: [
         "port_scan", "http_probe", "web_path_discovery", "web_param_discovery",
         "vuln_scan", "web_vuln_scan", "http_traffic_analysis", "client_asset_analysis", "cve_correlation", "exploitation",
+        "custom_request",
     ],
     TargetType.ASN: [
         "host_discovery", "subdomain_enum", "dns_resolution",

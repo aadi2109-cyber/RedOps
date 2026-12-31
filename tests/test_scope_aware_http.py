@@ -21,6 +21,7 @@ from redops.core.scope_aware_http import DestinationRejected, ScopedHttpClient, 
 from redops.core.scope_gate import ScopeDefinition, ScopeGate
 from redops.adapters.scanning.form_crawler import FormCrawlerAdapter
 from redops.adapters.scanning.owasp_checker import OwaspCheckerAdapter
+from redops.adapters.exploitation.custom_request import CustomRequestAdapter
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -292,6 +293,28 @@ class TestAdapters(unittest.TestCase):
             self.assertTrue(any(d["decision"] == "rejected" and "evil.example" in d["url"] for d in decisions))
             # The open-redirect probe reads Location without following it.
             self.assertTrue(any(v["check"] == "open_redirect" for v in adapter._vulns))
+
+    def test_custom_request_never_contacts_out_of_scope_targets(self):
+        with _Fixture() as fx:
+            adapter = CustomRequestAdapter()
+            adapter.http_client = ScopedHttpClient(_gate(
+                domains=["localhost"], cidr_ranges=["127.0.0.0/8"], allowed_ports=[fx.port],
+            ))
+            adapter.execute("evil.example", {"port": fx.port, "path": "/"})
+            self.assertEqual(_Handler.seen, [])  # no connection was ever attempted
+            decisions = adapter.http_client.drain_decisions()
+            self.assertTrue(any(d["decision"] == "rejected" for d in decisions))
+
+    def test_custom_request_sends_the_crafted_request_and_captures_the_response(self):
+        with _Fixture() as fx:
+            adapter = CustomRequestAdapter()
+            adapter.http_client = ScopedHttpClient(_gate(
+                domains=["localhost"], cidr_ranges=["127.0.0.0/8"], allowed_ports=[fx.port],
+            ))
+            adapter.execute("127.0.0.1", {
+                "port": fx.port, "path": "/login", "method": "POST", "body": "user=admin",
+            })
+            self.assertEqual(_Handler.seen, [("POST", "/login", f"127.0.0.1:{fx.port}")])
 
 
 class _OneAdapterRegistry:

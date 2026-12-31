@@ -143,6 +143,17 @@ CAPABILITY_REGISTRY: dict[str, Capability] = {
         estimated_duration_s=300,
         default_port=80,
     ),
+    "custom_request": Capability(
+        id="custom_request", name="Custom HTTP Request", phase="exploitation",
+        input_type="finding_list", output_type="finding_list",
+        finding_types=[],
+        requires=["web_param_discovery"], enables=["post_exploitation"],
+        target_types=["domain", "ip", "url"],
+        opsec_min="NORMAL", noise_level="HIGH",
+        parallelisable=False, idempotent=False,
+        estimated_duration_s=30,
+        default_port=80,
+    ),
     "post_exploitation": Capability(
         id="post_exploitation", name="Post Exploitation", phase="post_exploitation",
         input_type="session", output_type="finding_list",
@@ -174,6 +185,7 @@ TOOL_ALIASES: dict[str, str] = {
     "traffic_analyzer": "http_traffic_analysis",
     "asset_analyzer": "client_asset_analysis",
     "sqlmap": "exploitation",
+    "custom_request": "custom_request",
 }
 
 assert all(cap_id in CAPABILITY_REGISTRY for cap_id in TOOL_ALIASES.values()), (
