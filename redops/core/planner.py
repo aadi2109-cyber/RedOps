@@ -288,7 +288,7 @@ class Planner:
             "web_vuln_scan": '{"targets":[{"url":"","params":[],"method":"GET"}],"ports":[80]} — set ports to ALL http ports found in ATTACK SURFACE',
             "vuln_scan": '{"port":80,"severity":"critical,high,medium"}',
             "cve_correlation": '{"services":[{"service":"name","version":"version"}]}',
-            "exploitation": '{"port":80,"path":"/","level":1,"risk":1}',
+            "exploitation": '{"port":80,"path":"/","level":1,"risk":1,"cookie":"name=value; name2=value2 (optional, e.g. an authenticated session)"}',
         }
         return schemas.get(cap.id, "{}")
 

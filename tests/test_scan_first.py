@@ -72,15 +72,20 @@ class TestRustscanAdapter(unittest.TestCase):
 
 
 class TestPortScanResolution(unittest.TestCase):
-    def test_rustscan_is_the_only_port_scan_tool(self):
+    def test_rustscan_is_the_default_port_scan_tool(self):
+        # naabu is a legitimate alternate (lower priority, picked via "use": "naabu");
+        # rustscan must still win when both are installed and nothing is pinned.
         reg = PluginRegistry.get_instance()
-        self.assertEqual([m.tool_id for _, m in reg._registry["port_scan"]], ["rustscan"])
-        before = reg.get_metadata("rustscan").installed
+        self.assertIn("rustscan", [m.tool_id for _, m in reg._registry["port_scan"]])
+        before_rustscan = reg.get_metadata("rustscan").installed
+        before_naabu = reg.get_metadata("naabu").installed
         try:
             reg.set_installed("rustscan", True)
+            reg.set_installed("naabu", True)
             self.assertIsInstance(reg.resolve("port_scan"), RustscanAdapter)
         finally:
-            reg.set_installed("rustscan", before)
+            reg.set_installed("rustscan", before_rustscan)
+            reg.set_installed("naabu", before_naabu)
 
 
 def _planner(runbook_id):

@@ -20,6 +20,27 @@ NOTE on ``rustscan``: its release pipeline (houseabsolute/actions-rust-release) 
 The current rustscan entry was verified by hand: each asset was downloaded and its SHA-256 checked against the
 project's own per-asset ``.sha256`` file for that release. Pin a newer rustscan version the same way, or teach
 ``pin_tool()`` a second checksum convention, before trying ``--upgrade`` on it.
+
+NOTE on ``amass``: its release pipeline publishes ``amass_checksums.txt`` (no version in the name), not
+``amass_<version>_checksums.txt``, so ``pin_tool()`` cannot pin or re-pin it automatically either (same failure
+mode as rustscan, different reason). More importantly, do not blindly ``--upgrade`` this one even by hand: the
+GitHub "latest" release is v5.x, a from-scratch rewrite with a different CLI (``enum`` now needs a separate
+collection engine; there is no plain ``-o <file>`` flag, so it exits immediately with "flag provided but not
+defined: -o"). ``AmassAdapter`` targets the old v3/v4 CLI, so the entry is intentionally pinned to v4.2.0 (the
+last v4 release) rather than latest, verified by hand against the project's own ``amass_checksums.txt``. Re-pin
+to v5 only after ``AmassAdapter`` is rewritten for the new engine-based CLI.
+
+NOTE on ``naabu`` and ``katana``: both ProjectDiscovery tools, but each uses yet another checksum
+filename template -- ``<name>-checksums.txt`` for naabu, ``<name>-<version>-checksums.txt`` for
+katana (neither is ``<name>_<version>_checksums.txt``), so ``pin_tool()`` cannot pin either
+automatically. Verified by hand against those files instead.
+
+NOTE on ``feroxbuster``: deliberately not in this lock file. Its GitHub releases publish no
+checksum file at all (no combined checksums file, no per-asset ``.sha256``, nothing), and its
+Linux release has no arm64 build. Without a second, independent source to verify a download
+against, pinning it here would mean trusting the raw download as-is, which defeats the point of
+this file. Pin it only once the project publishes verifiable checksums, or build it from source
+with ``cargo install feroxbuster`` (verified via Cargo's own package signing) instead.
 """
 from __future__ import annotations
 

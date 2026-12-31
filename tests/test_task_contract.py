@@ -88,6 +88,25 @@ class TestLlmOptionAllowlist(unittest.TestCase):
         with self.assertRaises(TaskContractError):
             validate_llm_options("subdomain_enum", {"ports": "80"})
 
+    def test_every_allowed_option_key_has_a_registered_value_check(self):
+        # Regression: a key added to LLM_OPTION_KEYS without a matching entry in
+        # _VALUE_CHECKS used to raise a raw KeyError instead of a clean
+        # TaskContractError (found while adding "cookie" for exploitation).
+        from redops.core.task_contract import LLM_OPTION_KEYS
+
+        for cap_id, keys in LLM_OPTION_KEYS.items():
+            for key in keys:
+                try:
+                    validate_llm_options(cap_id, {key: object()})
+                except TaskContractError as exc:
+                    self.assertNotIn("no value check registered", str(exc), (cap_id, key))
+
+    def test_exploitation_cookie_option(self):
+        opts = {"path": "/vulnerabilities/sqli/", "cookie": "PHPSESSID=abc; security=low"}
+        self.assertEqual(validate_llm_options("exploitation", opts), opts)
+        with self.assertRaises(TaskContractError):
+            validate_llm_options("exploitation", {"cookie": 123})
+
 
 class TestValidateTask(unittest.TestCase):
     def test_valid_task_passes(self):

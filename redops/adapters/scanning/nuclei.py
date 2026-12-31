@@ -16,6 +16,7 @@ class NucleiAdapter(ToolAdapter):
     name = "nuclei"
     phase = "vuln_analysis"
     timeout_seconds = 300
+    _HTTPS_PORTS = {443, 8443, 4443, 9443}
 
     def __init__(self) -> None:
         self._output_path: Path | None = None
@@ -33,13 +34,13 @@ class NucleiAdapter(ToolAdapter):
         safe = "".join(c if c.isalnum() or c in ".-" else "_" for c in target)
         self._output_path = Path(tempfile.gettempdir()) / f"nuclei_{engagement_id}_{safe}.jsonl"
         port = options.get("port")
-        scheme = "http" if port in (80, 8080, 8000) else "https"
+        scheme = "https" if port in self._HTTPS_PORTS else "http"
         url = f"{scheme}://{target}:{port}" if port else f"http://{target}"
         severity = options.get("severity", "medium,high,critical")
         command = [
             "nuclei", "-u", url,
             "-severity", severity,
-            "-json-export", str(self._output_path),
+            "-jsonl-export", str(self._output_path),
             "-silent",
             "-no-interactsh",
         ]
@@ -61,8 +62,13 @@ class NucleiAdapter(ToolAdapter):
             if not line:
                 continue
             try:
-                results.append(json.loads(line))
+                parsed = json.loads(line)
             except json.JSONDecodeError:
+                bad_lines += 1
+                continue
+            if isinstance(parsed, dict):
+                results.append(parsed)
+            else:
                 bad_lines += 1
         if bad_lines:
             self.report.warn(f"nuclei: {bad_lines} output line(s) were not valid JSON and were skipped")
