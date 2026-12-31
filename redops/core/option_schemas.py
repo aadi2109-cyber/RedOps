@@ -179,6 +179,21 @@ def sanitize_options(capability_id: str, options: dict, opsec_level: str) -> lis
             options["risk"], n = clean_int_range(options["risk"], 1, 3, 1)
             notes += n
 
+    elif capability_id == "xss_exploitation":
+        path, n = clean_url_path(options.get("path", "/"))
+        options["path"] = path
+        notes += n
+
+    elif capability_id == "credential_exploitation":
+        path, n = clean_url_path(options.get("path", "/login"))
+        options["path"] = path
+        notes += n
+        for key in ("user_field", "pass_field"):
+            if key in options and (not isinstance(options[key], str) or not options[key].strip()
+                                    or len(options[key]) > 64):
+                notes.append(f"dropped unsafe {key} {options[key]!r}")
+                options.pop(key, None)
+
     elif capability_id == "custom_request":
         path, n = clean_url_path(options.get("path", "/"))
         options["path"] = path
@@ -195,6 +210,14 @@ def sanitize_options(capability_id: str, options: dict, opsec_level: str) -> lis
                 options["headers"].pop(k, None)
             if dropped:
                 notes.append(f"dropped caller-supplied header(s) {dropped} (fixed by the scoped client)")
+
+    elif capability_id == "ssrf_exploitation":
+        if isinstance(options.get("targets"), list):
+            safe = [t for t in options["targets"]
+                    if isinstance(t, dict) and _is_http_url(t.get("url", ""))]
+            if len(safe) != len(options["targets"]):
+                notes.append(f"dropped {len(options['targets']) - len(safe)} target(s) with non-http url")
+            options["targets"] = safe
 
     elif capability_id == "web_param_discovery":
         if isinstance(options.get("urls"), list):

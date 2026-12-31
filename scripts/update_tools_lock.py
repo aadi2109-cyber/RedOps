@@ -38,6 +38,13 @@ filename template -- ``<name>-checksums.txt`` for naabu, ``<name>-<version>-chec
 katana (neither is ``<name>_<version>_checksums.txt``), so ``pin_tool()`` cannot pin either
 automatically. Verified by hand against those files instead.
 
+NOTE on ``dalfox``: its release pipeline uploads one ``<asset>.tar.gz`` plus a matching
+``<asset>.tar.gz.sha256`` per platform (no combined checksums file) -- the same shape as
+rustscan's convention, but under a different name (``dalfox-<version>-<target>.tar.gz`` vs.
+rustscan's ``<target>-rustscan.tar.gz``), so ``pin_tool()`` cannot pin or re-pin it
+automatically. Verified by hand: each asset was downloaded and its SHA-256 checked against
+dalfox's own per-asset ``.sha256`` file for that release.
+
 NOTE on ``feroxbuster``: deliberately not in this lock file. Its GitHub releases publish no
 checksum file at all (no combined checksums file, no per-asset ``.sha256``, nothing), and its
 Linux release has no arm64 build. Without a second, independent source to verify a download
@@ -74,6 +81,7 @@ HAND_PINNED = {
     "gobuster": "its assets are named gobuster_Linux_x86_64.tar.gz, without the version",
     "naabu": "its checksums file is named naabu-checksums.txt, not naabu_<version>_checksums.txt",
     "katana": "its checksums file is named katana-<version>-checksums.txt, not katana_<version>_checksums.txt",
+    "dalfox": "publishes one .sha256 file per asset, not a combined checksums file",
 }
 
 

@@ -23,6 +23,9 @@ from redops.adapters.scanning.traffic_analyzer import TrafficAnalyzerAdapter
 from redops.adapters.scanning.asset_analyzer import AssetAnalyzerAdapter
 from redops.adapters.exploitation.sqlmap import SqlmapAdapter
 from redops.adapters.exploitation.custom_request import CustomRequestAdapter
+from redops.adapters.exploitation.dalfox import DalfoxAdapter
+from redops.adapters.exploitation.credential_check import CredentialCheckAdapter
+from redops.adapters.exploitation.ssrf_probe import SsrfProbeAdapter
 # Declarative tools (YAML manifests): subfinder ships as one, and operators add their own under
 # ~/.redops/tools. Loaded here so every entry point that imports this module sees them.
 from redops.tools.loader import builtin_adapter_class, load_all
@@ -55,6 +58,9 @@ ADAPTER_REGISTRY: dict[str, dict[str, type]] = {
     "exploitation": {
         "sqlmap": SqlmapAdapter,
         "custom_request": CustomRequestAdapter,
+        "dalfox": DalfoxAdapter,
+        "credential_check": CredentialCheckAdapter,
+        "ssrf_probe": SsrfProbeAdapter,
     },
     "post_exploitation": {},
 }

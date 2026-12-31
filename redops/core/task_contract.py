@@ -32,6 +32,9 @@ LLM_OPTION_KEYS: dict[str, frozenset[str]] = {
     "cve_correlation": frozenset({"services"}),
     "exploitation": frozenset({"port", "path", "level", "risk", "cookie"}),
     "custom_request": frozenset({"port", "path", "method", "headers", "body"}),
+    "xss_exploitation": frozenset({"port", "path", "cookie"}),
+    "credential_exploitation": frozenset({"port", "path", "user_field", "pass_field"}),
+    "ssrf_exploitation": frozenset({"port", "targets"}),
 }
 
 # Option keys that name authority: who may be attacked, what is approved, which
@@ -125,6 +128,7 @@ _VALUE_CHECKS = {
     "targets": _ok_dict_list(frozenset({"url", "params", "method"})),
     "services": _ok_dict_list(frozenset({"service", "version", "port", "product", "cpe"})),
     "method": _ok_method, "headers": _ok_headers, "body": _ok_body,
+    "user_field": _ok_str, "pass_field": _ok_str,
 }
 
 

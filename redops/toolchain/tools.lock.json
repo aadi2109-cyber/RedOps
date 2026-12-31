@@ -187,6 +187,23 @@
           "sha256": "c194992df360d3a24e021c6dc5a5a0576cfd769be1d19cccb29adc1d3759637d"
         }
       }
+    },
+    "dalfox": {
+      "repo": "hahwul/dalfox",
+      "binary": "dalfox",
+      "archive": "tar.gz",
+      "member": "dalfox",
+      "version": "3.4.1",
+      "assets": {
+        "linux-amd64": {
+          "url": "https://github.com/hahwul/dalfox/releases/download/v3.4.1/dalfox-v3.4.1-linux-x86_64.tar.gz",
+          "sha256": "25ac540eeb0977d90d73a931d22d440c8f9fb0202ee497654644c64e236da266"
+        },
+        "linux-arm64": {
+          "url": "https://github.com/hahwul/dalfox/releases/download/v3.4.1/dalfox-v3.4.1-linux-aarch64.tar.gz",
+          "sha256": "f989a7db42ede2f7a855b2cbe5d9b89c072d93983a7b6cf6b4b4a38388b9fd4b"
+        }
+      }
     }
   }
 }
