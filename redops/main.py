@@ -243,14 +243,19 @@ def _apply_knowledge(names: list[str] | None) -> None:
         raise typer.Exit(code=2) from exc
 
 
-def _load_workflow(path: Path | None):
-    """The workflow file given with --workflow, validated, or None. A bad file ends the command (exit 2)."""
+def _load_workflow(path: Path | None, options: list[str] | None = None):
+    """The workflow file given with --workflow, validated and bound to the --workflow-option values, or None.
+    A bad file or option ends the command (exit 2)."""
     if path is None:
+        if options:
+            log_line("FAIL", "--workflow-option needs --workflow")
+            raise typer.Exit(code=2)
         return None
     from redops.workflows.loader import WorkflowError, load_file
+    from redops.workflows.options import OptionError, bind, parse_assignments
     try:
-        return load_file(path)
-    except WorkflowError as exc:
+        return bind(load_file(path), parse_assignments(options), from_text=True)
+    except (WorkflowError, OptionError) as exc:
         log_line("FAIL", str(exc))
         raise typer.Exit(code=2) from exc
 
@@ -278,13 +283,14 @@ def plan(
     no_llm: bool = typer.Option(False, "--no-llm", help="Plan for a run that calls no model"),
     context_budget: int | None = typer.Option(None, "--context-budget", help="Tokens of findings the model may be shown each step (default: automatic from the model's window)"),
     workflow: Path | None = typer.Option(None, "--workflow", exists=True, dir_okay=False, help="Run this workflow file at the start of the engagement (see `redops workflow validate`)"),
+    workflow_option: list[str] = typer.Option(None, "--workflow-option", help="Set an option the workflow declares: NAME=VALUE (repeatable; lists are comma-separated)"),
     knowledge: list[str] = typer.Option(None, "--knowledge", help="Give the model the notes of this knowledge pack (repeatable; see `redops knowledge list`)"),
 ) -> None:
     """Show what an engagement would do, without sending anything. Exit 1 if the target is out of scope."""
     _apply_no_llm(no_llm)
     _apply_context_budget(context_budget)
     _apply_knowledge(knowledge)
-    p = _build_plan(target, scope, runbook, _load_workflow(workflow))
+    p = _build_plan(target, scope, runbook, _load_workflow(workflow, workflow_option))
     typer.echo(json.dumps(p.to_dict(), indent=2) if as_json else p.render())
     if not p.target_in_scope:
         raise typer.Exit(code=1)
@@ -301,6 +307,7 @@ def start(
     no_llm: bool = typer.Option(False, "--no-llm", help="Call no model: runbook templates and the default planner order"),
     context_budget: int | None = typer.Option(None, "--context-budget", help="Tokens of findings the model may be shown each step (default: automatic from the model's window)"),
     workflow: Path | None = typer.Option(None, "--workflow", exists=True, dir_okay=False, help="Run this workflow file at the start of the engagement (see `redops workflow validate`)"),
+    workflow_option: list[str] = typer.Option(None, "--workflow-option", help="Set an option the workflow declares: NAME=VALUE (repeatable; lists are comma-separated)"),
     knowledge: list[str] = typer.Option(None, "--knowledge", help="Give the model the notes of this knowledge pack (repeatable; see `redops knowledge list`)"),
 ) -> None:
     import sys
@@ -314,7 +321,7 @@ def start(
     from redops.runtime import run_engagement
     try:
         scope_definition = load_scope(scope)
-        wf = _load_workflow(workflow)
+        wf = _load_workflow(workflow, workflow_option)
         preview = _build_plan(target, scope, runbook, wf)
         typer.echo(preview.render())
         if not preview.target_in_scope:
