@@ -1,0 +1,47 @@
+# Example tool manifest: output in XML, one record per element. nmap -oX - prints
+#   <host><ports><port protocol="tcp" portid="80"><state state="open"/><service name="http" product="nginx"/></port>...
+#
+# Copy it to ~/.redops/tools/ to use it. It is a second port_scan tool next to the built-in rustscan, which stays
+# the default (priority 100); pin this one with {"tool": "port_scan", "use": "nmap_ports"}.
+# `format: xml` with `records: host/ports/port` makes one record for every <port> element (the path starts below the
+# root tag). A record has the element's attributes, its text as `text`, and each child under its tag name, so the
+# template {service.name} reads <service name="...">. Repeated tags become a list ({address.0.addr}).
+schema: 1
+id: nmap_ports
+capability: port_scan
+description: nmap - open ports and services (XML output)
+binary: nmap
+version_flag: ["--version"]
+risk: MEDIUM
+priority: 200
+timeout_seconds: 600
+input_types: [domain, ip, cidr]
+output_schema: port_list
+options:
+  ports: {}
+command:
+  - nmap
+  - -Pn
+  - --open
+  - -sV
+  - [-p, "{options.ports}"]
+  - -oX
+  - "-"                              # XML on stdout
+  - "{target}"
+output:
+  format: xml
+  records: host/ports/port
+  hash_of: record
+  finding:
+    type: open_port
+    target: "{target}:{portid}"
+    title: "{portid}/{protocol} open ({service.name|'unknown'})"
+    description: Port {portid}/{protocol} is open, service {service.name|'unknown'} {service.product}
+    severity: info
+    evidence:
+      type: open_port
+      port: "{portid:int}"
+      protocol: "{protocol}"
+      service: "{service.name}"
+      product: "{service.product}"
+      confidence: HIGH

@@ -1,0 +1,44 @@
+# Example tool manifest: two commands in order. subfinder lists subdomains into a temp file, then dnsx resolves that
+# file; only subdomains that resolve are reported, with their address.
+#
+# Copy it to ~/.redops/tools/ to use it. It is a third subdomain_enum tool; the built-in subfinder stays the default.
+# Pin it with {"tool": "subdomain_enum", "use": "subdomain_resolve"}.
+# `files` declares temp files for this run, written or read as {files.NAME} and deleted afterwards. `steps` replaces
+# `command`: each step is its own argv list, they run in order and the first one that fails ends the run (the failure
+# is reported). `output.from` says which file holds the output to read; the default is the last command's stdout.
+# Every program a step runs must be `binary` or listed in `also_requires` (installed, or the run reports it missing).
+schema: 1
+id: subdomain_resolve
+capability: subdomain_enum
+description: subfinder then dnsx - subdomains that resolve, with their address
+binary: subfinder
+also_requires: [dnsx]
+version_flag: ["-version"]
+risk: LOW
+priority: 150
+timeout_seconds: 120                 # for each step
+input_types: [domain]
+output_schema: subdomain_list
+files:
+  names: {}                          # subfinder writes here, dnsx reads it
+  resolved: {}                       # dnsx writes here, this is the output
+steps:
+  - command: [subfinder, -d, "{target}", -silent, -o, "{files.names}"]
+  - command: [dnsx, -l, "{files.names}", -silent, -a, -resp, -o, "{files.resolved}"]
+    timeout_seconds: 180
+output:
+  format: regex
+  from: resolved
+  pattern: '^(?P<name>[A-Za-z0-9._-]+)\s+\[(?P<address>[0-9a-fA-F:.]+)\]'
+  hash_of: evidence
+  finding:
+    type: subdomain
+    target: "{name:lower}"
+    title: "{name:lower}"
+    description: Subdomain {name:lower} resolves to {address}
+    severity: info
+    evidence:
+      type: subdomain
+      value: "{name:lower}"
+      address: "{address}"
+      confidence: HIGH
