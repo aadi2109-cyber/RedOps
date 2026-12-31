@@ -140,6 +140,8 @@ export class App implements Ctx {
       )
     } else if (name === "gate") {
       this.notify(`Approval needed: ${data.phase} (y approve / n decline on Cockpit)`, "warn")
+    } else if (name === "proposal") {
+      this.notify(`The model proposed workflow ${data.proposal_id}: p install / x reject on Cockpit`, "warn")
     } else if (name === "question") {
       this.notify(`Capture silent (${data.reason}): w wait / i import HAR / s skip / a abort on Cockpit`, "warn")
     }

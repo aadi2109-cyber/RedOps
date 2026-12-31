@@ -159,6 +159,51 @@ _QUESTION_KEYS = {"w": "wait", "i": "import_har", "s": "skip", "a": "abort"}
 NON_INTERACTIVE_ACTOR = "non-interactive (no terminal)"
 
 
+def _proposal_handler(event: Event) -> None:
+    """The model proposed a workflow: show it and let the operator install it now (y), reject it (n) or leave
+    it for later (anything else). Without a terminal, or with ``--yes``, nothing is ever approved here: a
+    proposal waits for ``redops workflow approve``. The decision is for the file as shown (its hash)."""
+    import sys
+    from redops.workflows import registry as wf_registry
+    from redops.workflows.describe import describe
+    from redops.workflows.loader import WorkflowError
+
+    p = event.payload or {}
+    pid = str(p.get("proposal_id", ""))
+    try:
+        prop = wf_registry.get_proposal(pid)
+    except WorkflowError as exc:
+        log_line("WARN", f"proposal {pid!r}: {exc}")
+        return
+    if prop.workflow is None:
+        log_line("WARN", f"proposal {pid!r} does not validate: {prop.error}")
+        return
+    log_line("ASK ", f"The model proposed workflow {pid!r} (it cannot run until you approve it):")
+    typer.echo(describe(prop.workflow))
+    later = f"left pending: `redops workflow show {pid}` then `redops workflow approve {pid}`"
+    if not sys.stdin.isatty():
+        log_line("ASK ", f"Non-interactive: {later}")
+        return
+    log_line("ASK ", f"Install {pid!r} so the model can call it? [y] approve  [n] reject  [Enter] decide later:")
+    try:
+        raw = input().strip().lower()
+    except EOFError:
+        log_line("ASK ", later)
+        return
+    try:
+        if raw in ("y", "yes"):
+            wf_registry.approve(pid, actor="operator(cli, during run)", audit=_workflow_audit(),
+                                expect_sha256=prop.workflow.sha256)
+            log_line("OK  ", f"workflow {pid!r} installed; the model may call it from its next action")
+        elif raw in ("n", "no"):
+            wf_registry.reject(pid, actor="operator(cli, during run)", audit=_workflow_audit())
+            log_line("OK  ", f"workflow proposal {pid!r} rejected")
+        else:
+            log_line("ASK ", later)
+    except WorkflowError as exc:
+        log_line("FAIL", str(exc))
+
+
 def _question_handler(event: Event, orchestrator: RedOpsOrchestrator) -> None:
     """A silent proxy capture (or none configured): ask the operator what to do.
     Nothing is skipped without an answer; without a terminal the answer is ``skip``,
@@ -349,6 +394,7 @@ def start(
             engagement_id=engagement_id,
             gate_handler=_gate_handler,
             question_handler=_question_handler,
+            proposal_handler=None if yes else _proposal_handler,
             event_printer=_cli_event_handler,
             confirmation=confirmation,
             state=state,

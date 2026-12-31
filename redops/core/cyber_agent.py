@@ -216,12 +216,28 @@ class CyberAgent:
         self._narrow: Any = None
         self._aborted: set[str] = set()                  # engagement ids the operator aborted
         self._ledger: "Ledger | None" = None
-        self._workflows = WorkflowTool(self._executor, memory_manager, settings, audit=self._audit_emit)
+        self._workflows = WorkflowTool(self._executor, memory_manager, settings, audit=self._audit_emit,
+                                       on_proposed=self._announce_proposal)
         try:
             from redops.core.events import OPERATOR_ABORTED
             event_bus.subscribe(OPERATOR_ABORTED, lambda e: self._aborted.add(str(getattr(e, "engagement_id", "") or "")))
         except Exception:  # noqa: BLE001 - a bus without subscribe (tests) just means no abort signal here
             pass
+
+    def _announce_proposal(self, prop) -> None:
+        """Tell the operator, through the event bus, that the model proposed a workflow. Handlers may ask them
+        and install it on the spot; nothing here runs or installs anything."""
+        from redops.core.events import WORKFLOW_PROPOSED, Event
+        from redops.workflows.model import Agent, Step, walk
+
+        wf = prop.workflow
+        steps = list(walk(wf.steps)) if wf is not None else []
+        self._bus.publish(Event(
+            type=WORKFLOW_PROPOSED, engagement_id=prop.engagement_id, publisher="cyber_agent",
+            payload={"proposal_id": prop.id, "sha256": wf.sha256 if wf else "", "name": wf.name if wf else prop.id,
+                     "max_runs": wf.max_runs if wf else 0,
+                     "capabilities": sorted({n.capability for n in steps if isinstance(n, Step)}),
+                     "agents": sum(1 for n in steps if isinstance(n, Agent))}))
 
     def _audit_emit(self, event: str, **fields) -> None:
         """Write a workflow record to the audit ledger (best effort: the engine's own task records stand either way)."""

@@ -191,6 +191,19 @@ redops workflow list               # installed workflows and any file that faile
 ```
 
 Approving moves the file into the installed directory, so a running engagement can call it from its next step.
+
+**During a run.** You don't need a second terminal. When the model proposes a workflow, a `WorkflowProposed` event
+shows it to you straight away:
+
+- **CLI** (`redops start`): the plan of the workflow is printed (everything it can run, the most runs) and you are asked
+  `y` install, `n` reject, or Enter to decide later. Without a terminal, or with `--yes`, nothing is ever approved here:
+  the proposal waits for `redops workflow approve`.
+- **TUI**: the Cockpit shows a "workflow proposed by the model" panel with `p` install and `x` reject.
+
+Either way the decision is for the file you were shown (its hash): if the file changed while you were deciding, nothing is
+installed and you are asked again. The model is told the result in its next prompt (approved, so it may call it from its
+next action; rejected; or still waiting). The run never stops to wait for you. Decisions are written to the ledger with
+the actor (`operator(cli, during run)` or `operator(tui)`).
 `workflow_proposed`, `workflow_approved` (with the hash and whether the file was edited after it was proposed) and
 `workflow_rejected` are written to the audit ledger. A proposal cannot set scope, approvals, OPSEC, limits or the
 target, because the same load-time checks apply.

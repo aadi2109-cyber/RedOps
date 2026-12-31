@@ -173,6 +173,7 @@ export class CockpitPage extends Page {
     const lines: Line[] = []
     for (const g of s.gates) lines.push([plain("[GATE:PENDING] ", C.secondary), plain(clip(`${g.phase} awaiting y/n`, lw - 16))])
     for (const q of s.questions ?? []) lines.push([plain("[ASK:PENDING] ", C.secondary), plain(clip(`${q.capability} capture silent`, lw - 15))])
+    for (const p of s.proposals ?? []) lines.push([plain("[WORKFLOW:PENDING] ", C.secondary), plain(clip(p.proposal_id, lw - 20))])
     for (const i of s.investigations.slice(-4)) lines.push([plain("[INVEST] ", C.info), plain(clip(`${i.playbook} → ${i.status}`, lw - 10))])
     for (const e of this.recent.slice(-6)) lines.push([dim(`${e.at.slice(11, 19)} `), plain(`[${e.tag}] `, C.info), plain(clip(e.text, lw - 24))])
     this.log.content = styled(lines.length ? lines : [[dim("  nothing logged yet")]])
@@ -189,6 +190,14 @@ export class CockpitPage extends Page {
         if (!q.options.includes(choice)) continue
         lines.push([bolded(`  ${key}`, C.primary), plain(clip(` ${q.option_labels?.[choice] ?? choice}`, w - 4))])
       }
+    }
+    const pr = this.proposal()
+    if (pr) {
+      lines.push([bolded("▶ WORKFLOW PROPOSED BY THE MODEL", C.secondary)])
+      lines.push([dim("  "), plain(clip(`${pr.proposal_id}: ${pr.name}`, w - 4))])
+      lines.push([dim("  at most "), plain(`${pr.max_runs} runs`), dim(` · ${pr.agents} agent step${pr.agents === 1 ? "" : "s"}`)])
+      lines.push([dim("  runs: "), plain(clip(pr.capabilities.join(", ") || "-", w - 9))])
+      lines.push([bolded("  p", C.success), plain(" install   "), bolded("x", C.error), plain(" reject"), dim("   (file: redops workflow show)")])
     }
     if (!s.gates.length) {
       lines.push([dim("no gate pending")])
@@ -225,6 +234,27 @@ export class CockpitPage extends Page {
 
   question() {
     return this.snap?.questions?.[0]
+  }
+
+  proposal() {
+    return this.snap?.proposals?.[0]
+  }
+
+  async decideProposal(approve: boolean) {
+    const p = this.proposal()
+    if (!p) return this.ctx.notify("No workflow proposal pending", "warn")
+    try {
+      await this.ctx.bridge.call("proposal_decide", {
+        engagement_id: this.ctx.engagementId,
+        proposal_id: p.proposal_id,
+        approve,
+        sha256: p.sha256,
+      })
+      this.ctx.notify(approve ? `Installed workflow ${p.proposal_id}: the model can call it from its next action` : `Rejected workflow ${p.proposal_id}`)
+    } catch (e) {
+      this.ctx.notify((e as Error).message, "error")
+    }
+    await this.refresh()
   }
 
   async answer(choice: string, value = "") {
@@ -349,6 +379,10 @@ export class CockpitPage extends Page {
         return true
       }
     }
+    if (!k.ctrl && this.proposal() && (k.name === "p" || k.name === "x")) {
+      void this.decideProposal(k.name === "p")
+      return true
+    }
     switch (k.name) {
       case "y":
         void this.decide(true)
@@ -388,6 +422,8 @@ export class CockpitPage extends Page {
         : [["enter", this.harEntry ? "import HAR" : "send"], ["esc", "back"]]
     if (this.question())
       return [["w", "wait"], ["i", "import HAR"], ["s", "skip"], ["a", "abort"], ["c", "cancel run"], ["ctrl+s", "steer"]]
+    if (this.proposal())
+      return [["p", "install workflow"], ["x", "reject workflow"], ["y", "approve gate"], ["n", "decline gate"], ["c", "cancel run"], ["ctrl+s", "steer"]]
     return [["y", "approve gate"], ["n", "decline gate"], ["c", "cancel run"], ["b", "context size"], ["ctrl+s", "steer"], ["r", "refresh"]]
   }
 }

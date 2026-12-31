@@ -181,6 +181,31 @@ test("Cockpit: a silent capture is answered with w/i/s/a, HAR path typed in", as
   expect(b.called("answer")[3].params.choice).toBe("abort")
 })
 
+test("Cockpit: a workflow the model proposed is installed with p or rejected with x", async () => {
+  const b = baseBridge()
+  const proposal = { proposal_id: "login-check", name: "Login check", sha256: "abc123", max_runs: 12, capabilities: ["web_probe", "vuln_scan"], agents: 1 }
+  let pending = [proposal]
+  b.handlers.snapshot = () => snapshot({ proposals: pending })
+  b.handlers.proposal_decide = () => {
+    pending = []
+    return { decision: "ok" }
+  }
+  const { app, frame, key } = await boot(b)
+  app.select("eng-1")
+  app.navigate("cockpit")
+  const f = await frame()
+  expect(f).toContain("WORKFLOW PROPOSED")
+  expect(f).toContain("login-check")
+  expect(f).toContain("12 runs")
+  await key("p")
+  expect(b.called("proposal_decide")[0].params).toEqual({ engagement_id: "eng-1", proposal_id: "login-check", approve: true, sha256: "abc123" })
+  expect(b.called("decide")).toHaveLength(0)
+  pending = [proposal]
+  await key("r")
+  await key("x")
+  expect(b.called("proposal_decide")[1].params.approve).toBe(false)
+})
+
 test("Cockpit never shows a partial/degraded run as complete", async () => {
   const b = baseBridge()
   b.handlers.snapshot = () =>
