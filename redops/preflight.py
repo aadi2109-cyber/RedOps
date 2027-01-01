@@ -85,6 +85,8 @@ class PreflightPlan:
     context: dict = field(default_factory=dict)   # the planning-context budget the model will get
     workflow: dict = field(default_factory=dict)  # a workflow file the operator attached (its hash is in the digest)
     knowledge: list = field(default_factory=list) # knowledge packs the model will read (their hashes are in the digest)
+    tool_pins: dict = field(default_factory=dict)  # capability_id -> tool_id the operator pinned, default tool first
+    cookie_seeded: bool = False   # the operator attached a session cookie; never the value itself, here or in the digest
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -145,6 +147,10 @@ class PreflightPlan:
         for k in self.knowledge:
             lines.append(f"  knowledge pack   : {k['name']} ({k['source']}; {k['files']} notes, about {k['tokens']:,} tokens, "
                          f"sha256 {k['sha256'][:16]})")
+        for cap_id, tool in sorted(self.tool_pins.items()):
+            lines.append(f"  adapter pin      : {cap_id} -> {tool}")
+        if self.cookie_seeded:
+            lines.append("  session cookie   : seeded for exploitation/xss_exploitation (value never shown)")
         a = self.audit
         lines.append(f"  audit ledger     : {a['ledger_path']} (privileged phases fail closed: "
                      f"{', '.join(a['fail_closed_phases'])})")
@@ -219,7 +225,8 @@ def planned_stages(runbook, target: str) -> tuple[list[str], list[str]]:
 
 
 def build_preflight(*, target: str, scope_definition, runbook, settings=None,
-                    enforce_ports: bool = True, workflow=None) -> PreflightPlan:
+                    enforce_ports: bool = True, workflow=None,
+                    tool_pins: dict[str, str] | None = None, cookie_seeded: bool = False) -> PreflightPlan:
     """Describe what ``runbook`` will do against ``target`` within ``scope_definition``."""
     target_type = detect_target_type(target)
     ttype = getattr(target_type, "value", str(target_type))
@@ -337,6 +344,8 @@ def build_preflight(*, target: str, scope_definition, runbook, settings=None,
         context=context,
         workflow=wf_plan,
         knowledge=knowledge,
+        tool_pins=dict(tool_pins or {}),
+        cookie_seeded=bool(cookie_seeded),
     )
     result.digest = _digest(result)
     return result

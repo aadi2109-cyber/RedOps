@@ -223,6 +223,8 @@ class Run:
     context_budget: int | None = None  # tokens the operator chose at plan time (None = automatic)
     workflow: Any = None               # the validated workflow file the operator attached (None = none)
     knowledge: list[str] = field(default_factory=list)   # knowledge packs the operator chose
+    tool_pins: dict[str, str] = field(default_factory=dict)   # capability_id -> tool_id the operator pinned
+    cookie_seeded: bool = False        # a session cookie was attached (the value itself is never kept here)
 
 
 class Bridge:
@@ -320,6 +322,37 @@ class Bridge:
                 "workflow_errors": [msg for _, msg in wfs.errors],
                 "knowledge": sorted(cat.packs), "knowledge_errors": list(cat.errors)}
 
+    def m_adapters(self) -> dict:
+        """Capabilities with more than one installed adapter, default first: what the new-run
+        form's adapter-pin field may name. A capability with one (or zero) adapters isn't worth
+        pinning and is left out."""
+        from redops.core.plugin_registry import PluginRegistry
+
+        registry = PluginRegistry.get_instance()
+        out: dict[str, list[dict]] = {}
+        for cap_id in registry.list_capabilities(installed_only=True):
+            tools = registry.tools_for(cap_id)
+            if len(tools) > 1:
+                out[cap_id] = [{"tool_id": m.tool_id, "default": i == 0} for i, m in enumerate(tools)]
+        return {"capabilities": out}
+
+    @staticmethod
+    def _validate_tool_pins(pins: dict[str, str]) -> None:
+        """Raise ValueError naming the first capability/tool that isn't a real, currently
+        installed and opsec-eligible pin. Called at plan time, so a bad pin is caught before
+        the operator ever confirms it."""
+        from redops.core.capability_registry import CAPABILITY_REGISTRY
+        from redops.core.plugin_registry import PluginRegistry
+
+        registry = PluginRegistry.get_instance()
+        for cap_id, tool_id in pins.items():
+            if cap_id not in CAPABILITY_REGISTRY:
+                raise ValueError(f"unknown capability {cap_id!r} in adapter pins")
+            choices = [m.tool_id for m in registry.tools_for(cap_id)]
+            if tool_id not in choices:
+                raise ValueError(
+                    f"{tool_id!r} is not an installed tool for {cap_id!r}; choices: {', '.join(choices) or '(none)'}")
+
     @staticmethod
     def _bind_workflow(path: str, options: list[str] | str | None):
         """The workflow file named in the form, validated and bound to its NAME=VALUE options (None = none)."""
@@ -380,23 +413,34 @@ class Bridge:
 
     def m_plan(self, target: str, scope: str, runbook: str = "full-pentest", goal: str = "",
                context_budget: int | None = None, workflow: str = "",
-               workflow_options: list[str] | str | None = None, knowledge: list[str] | str | None = None) -> dict:
+               workflow_options: list[str] | str | None = None, knowledge: list[str] | str | None = None,
+               tool_pins: list[str] | str | None = None, cookie: str = "") -> dict:
         """Build the preflight plan for the form values. No traffic is sent."""
         from redops.main import load_scope
         from redops.preflight import build_preflight
         from redops.runbooks.library import get_runbook
+        from redops.workflows.options import OptionError, parse_assignments
 
         if not target.strip() or not scope.strip():
             raise ValueError("target and scope file are required")
         wf = self._bind_workflow(str(workflow or ""), workflow_options)
         packs = self._apply_knowledge(knowledge.split(",") if isinstance(knowledge, str) else list(knowledge or []))
         applied = self._apply_context_budget(context_budget)
+        pin_items = tool_pins.split() if isinstance(tool_pins, str) else [str(p) for p in (tool_pins or [])]
+        try:
+            pins = parse_assignments(pin_items)
+        except OptionError as exc:
+            raise ValueError(str(exc)) from exc
+        self._validate_tool_pins(pins)
+        cookie = str(cookie or "").strip()
         settings = _settings()
         values: dict[str, Any] = {"target": target.strip(), "scope": scope.strip(), "runbook": runbook.strip() or "full-pentest",
-                  "goal": goal.strip(), "context_budget": applied, "workflow": wf, "knowledge": packs}
+                  "goal": goal.strip(), "context_budget": applied, "workflow": wf, "knowledge": packs,
+                  "tool_pins": pins, "cookie": cookie}
         plan = build_preflight(target=values["target"], scope_definition=load_scope(Path(values["scope"])),
                                runbook=get_runbook(values["runbook"]), settings=settings,
-                               enforce_ports=settings.scope_enforce_ports, workflow=wf)
+                               enforce_ports=settings.scope_enforce_ports, workflow=wf,
+                               tool_pins=pins, cookie_seeded=bool(cookie))
         with self._lock:
             self._plans[plan.digest] = (values, plan)
         return {"plan": plan.to_dict(), "text": plan.render(), "digest": plan.digest,
@@ -422,11 +466,16 @@ class Bridge:
                 raise ValueError("an engagement is already running")
             del self._plans[digest]   # one confirmation starts one run
             eid = f"eng-{uuid4().hex[:8]}"
+            pins = dict(values.get("tool_pins") or {})
+            cookie = str(values.get("cookie") or "")
             run = Run(eid, values["target"], values["scope"], values["runbook"], values["goal"],
                       context_budget=values.get("context_budget"), workflow=values.get("workflow"),
-                      knowledge=list(values.get("knowledge") or []))
+                      knowledge=list(values.get("knowledge") or []), tool_pins=pins, cookie_seeded=bool(cookie))
             self._apply_context_budget(run.context_budget)   # another plan may have changed it since
             self._apply_knowledge(run.knowledge)
+            from redops.core.engagement_overrides import set_seed_cookie, set_tool_pins
+            set_tool_pins(eid, pins)
+            set_seed_cookie(eid, cookie)
             from redops.operator_view import EngagementState
             run.state = EngagementState(eid)
             self.runs[eid] = run
@@ -664,7 +713,9 @@ class Bridge:
                 run.status, run.outcome, run.reasons = "failed", "failed", [f"{type(exc).__name__}: {exc}"]
         run.finished_at = _now()
         from redops.core.context_control import clear_override
+        from redops.core.engagement_overrides import clear_all as clear_engagement_overrides
         clear_override(run.engagement_id)
+        clear_engagement_overrides(run.engagement_id)
         self.gates.discard(run.engagement_id)   # nothing is waiting on a gate once the run has returned
         self._orchestrators.pop(run.engagement_id, None)
         self.write({"push": "run_finished", "data": {"engagement_id": run.engagement_id, "status": run.status,
