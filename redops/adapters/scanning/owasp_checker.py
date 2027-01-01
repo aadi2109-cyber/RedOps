@@ -8,7 +8,11 @@ from redops.adapters.base import EXPECTED_HTTP_ERRORS, ToolAdapter
 from redops.core.plugin_registry import PluginRegistry, ToolMetadata
 from redops.models.finding import Finding
 
-# DB error substrings indicating SQLi
+# DB error substrings indicating SQLi. Each marker here must be specific to a
+# database engine's own error text — a bare "syntax error" (or similar) also
+# appears in shell, JSON and regex error messages that have nothing to do with
+# SQL, so a payload like `'` that breaks a shell command (e.g. an OS command
+# injection sink) would otherwise get mislabeled as confirmed SQLi.
 _SQL_ERRORS = (
     "you have an error in your sql syntax",
     "warning: mysql",
@@ -19,7 +23,6 @@ _SQL_ERRORS = (
     "ora-00933",
     "microsoft ole db provider for sql server",
     "odbc sql server driver",
-    "syntax error",
     "sql syntax",
 )
 
