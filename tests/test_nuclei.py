@@ -1,5 +1,6 @@
 import subprocess
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from redops.adapters.scanning.nuclei import NucleiAdapter
@@ -43,6 +44,35 @@ class TestCommand(unittest.TestCase):
         cmd = self.execute({})["command"]
         self.assertIn("-jsonl-export", cmd)
         self.assertNotIn("-json-export", cmd)
+
+
+class TestEnsureTemplates(unittest.TestCase):
+    # Regression: `redops tools install` pins and verifies the nuclei *binary*
+    # only; the template set is a separate, unpinned git checkout nuclei itself
+    # manages. Without it nuclei refuses every scan ("no templates provided for
+    # scan") and the adapter never even tried to fetch them.
+
+    def test_skips_update_when_templates_already_present(self):
+        with mock.patch.object(Path, "home", return_value=Path("/fake-home")), \
+             mock.patch.object(Path, "is_dir", return_value=True), \
+             mock.patch.object(Path, "glob", return_value=iter(["a.yaml"])), \
+             mock.patch("subprocess.run") as run:
+            NucleiAdapter._ensure_templates()
+            run.assert_not_called()
+
+    def test_runs_update_templates_when_missing(self):
+        with mock.patch.object(Path, "home", return_value=Path("/fake-home")), \
+             mock.patch.object(Path, "is_dir", return_value=False), \
+             mock.patch("subprocess.run") as run:
+            NucleiAdapter._ensure_templates()
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0], ["nuclei", "-update-templates"])
+
+    def test_never_raises_if_update_fails(self):
+        with mock.patch.object(Path, "home", return_value=Path("/fake-home")), \
+             mock.patch.object(Path, "is_dir", return_value=False), \
+             mock.patch("subprocess.run", side_effect=subprocess.TimeoutExpired("nuclei", 120)):
+            NucleiAdapter._ensure_templates()  # must not raise
 
 
 class TestParse(unittest.TestCase):

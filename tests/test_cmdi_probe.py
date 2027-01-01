@@ -62,6 +62,53 @@ class TestCmdiProbeAdapterReflection(unittest.TestCase):
         self.assertEqual(parsed[0]["param"], "cmd")
         self.assertEqual(parsed[0]["method"], "reflection")
 
+    def test_plain_reflection_of_the_whole_payload_does_not_confirm(self):
+        # Regression: an endpoint that just reflects its input verbatim (an XSS
+        # sink, an error page echoing the raw value, ...) — no shell ever
+        # involved — "contains" the marker too, since the marker is literally
+        # part of the payload text the app echoes back unmodified. That must
+        # not be mistaken for command execution.
+        def fake(method, url, **kw):
+            import urllib.parse
+            qs = urllib.parse.urlparse(url).query
+            # Reflect the raw (decoded) param value, the way an f-string sink
+            # like f"<h2>{q}</h2>" would — not the still-encoded query string.
+            raw_value = urllib.parse.parse_qs(qs).get("cmd", [""])[0]
+            return _resp(body=f"<h2>Results for: {raw_value}</h2>".encode())
+
+        a = CmdiProbeAdapter()
+        with mock.patch.object(CmdiProbeAdapter, "http_request", side_effect=fake):
+            with mock.patch("redops.adapters.exploitation.cmdi_probe.time.monotonic", side_effect=iter([0.0] * 20)):
+                a.execute("app.example.com", {
+                    "targets": [{"url": "http://app.example.com/search", "params": ["cmd"], "method": "GET"}],
+                })
+        parsed = a.parse(a.capture_stdout(None))
+        self.assertEqual(parsed, [])
+
+    def test_url_fragment_stripping_does_not_look_like_execution(self):
+        # Regression: an endpoint that tries (and fails) to treat the payload
+        # as a URL can have its own "#" trimmed by URL-parsing error handling,
+        # with nothing ever reaching a shell. That coincidental, unrelated
+        # stripping of one character must not be mistaken for a shell having
+        # consumed the separator syntax around the marker.
+        def fake(method, url, **kw):
+            import urllib.parse
+            qs = urllib.parse.urlparse(url).query
+            raw_value = urllib.parse.parse_qs(qs).get("url", [""])[0]
+            # Mirrors urllib's own error repr, which keeps the leading ";" but
+            # loses a trailing "#" (a URL fragment marker) along the way.
+            trimmed = raw_value[:-1] if raw_value.endswith("#") else raw_value
+            return _resp(body=f"fetch error: unknown url type: '{trimmed}'".encode())
+
+        a = CmdiProbeAdapter()
+        with mock.patch.object(CmdiProbeAdapter, "http_request", side_effect=fake):
+            with mock.patch("redops.adapters.exploitation.cmdi_probe.time.monotonic", side_effect=iter([0.0] * 20)):
+                a.execute("app.example.com", {
+                    "targets": [{"url": "http://app.example.com/fetch", "params": ["url"], "method": "GET"}],
+                })
+        parsed = a.parse(a.capture_stdout(None))
+        self.assertEqual(parsed, [])
+
     def test_skips_targets_missing_url_or_params(self):
         with mock.patch.object(CmdiProbeAdapter, "http_request") as fake:
             a = CmdiProbeAdapter()

@@ -51,16 +51,47 @@ class TestSsrfProbeAdapter(unittest.TestCase):
         self.assertIn("ami-id", parsed[0]["markers_found"])
 
     def test_hit_on_gcp_metadata_marker(self):
+        # Two distinct markers from a genuine GCP metadata listing, neither of
+        # which is a substring of the payload URL itself.
         _, parsed = self.execute(
             [{"url": "http://app.example.com/fetch", "params": ["url"], "method": "GET"}],
             responses=[
                 _resp(body=b"no markers here"),
                 _resp(body=b"no markers here either"),
-                _resp(body=b"computeMetadata/v1/ project-id: 12345"),
+                _resp(body=b"instance/\nproject/\noslogin/\n"),
             ],
         )
         self.assertEqual(len(parsed), 1)
-        self.assertIn("computemetadata", parsed[0]["markers_found"])
+        self.assertIn("instance/", parsed[0]["markers_found"])
+        self.assertIn("oslogin/", parsed[0]["markers_found"])
+
+    def test_no_confirmation_on_single_generic_marker(self):
+        # Regression: a single coincidental marker match (e.g. the word "token"
+        # showing up in an unrelated error message) must not "confirm" SSRF —
+        # real exploitation ties several markers from the same response.
+        _, parsed = self.execute(
+            [{"url": "http://app.example.com/products", "params": ["id"], "method": "GET"}],
+            responses=[
+                _resp(body=b"no markers here"),
+                _resp(body=b"DB error: unrecognized token: \"OR\""),  # coincidental "token"
+                _resp(body=b"no markers here either"),
+            ],
+        )
+        self.assertEqual(parsed, [])
+
+    def test_marker_that_is_a_substring_of_the_payload_itself_is_not_usable(self):
+        # Regression: a param that merely reflects its input verbatim (no real
+        # server-side fetch) must not "confirm" SSRF just because the payload
+        # URL text it echoes back happens to contain a would-be marker.
+        _, parsed = self.execute(
+            [{"url": "http://app.example.com/search", "params": ["q"], "method": "GET"}],
+            responses=[
+                _resp(body=b"Results for: http://169.254.169.254/latest/meta-data/"),
+                _resp(body=b"Results for: http://169.254.169.254/latest/meta-data/iam/security-credentials/"),
+                _resp(body=b"Results for: http://metadata.google.internal/computeMetadata/v1/"),
+            ],
+        )
+        self.assertEqual(parsed, [])
 
     def test_skips_targets_missing_url_or_params(self):
         calls, parsed = self.execute([
