@@ -34,6 +34,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 from redops.core.context_control import get_override
+from redops.core.engagement_overrides import get_seed_cookie, get_tool_pins
 from redops.workflows.agent_tool import WorkflowTool
 from redops.llm.model_profile import (
     DEFAULT_REPLY_TOKENS, DEFAULT_SHARE, ModelProfile, effective_profile, planning_budget,
@@ -577,8 +578,43 @@ class CyberAgent:
                     break
                 continue
 
-            pinned = choice.get("use") if isinstance(choice.get("use"), str) else None
-            if pinned:
+            # A session cookie the operator already supplied (New Engagement form) fills the gap
+            # only when the model's own proposal doesn't have one; the model's explicit choice
+            # always wins. The merged dict is used only for execution below -- it is never echoed
+            # back to the model (no option text in _describe_result/feedback), and "cookie" is
+            # already a sensitive key in redaction.py, so every path that reaches the audit
+            # ledger or the report already redacts it.
+            if cap_id in ("exploitation", "xss_exploitation") and "cookie" not in tool_options:
+                seed_cookie = self._operator_seed_cookie(engagement_id)
+                if seed_cookie:
+                    tool_options["cookie"] = seed_cookie
+
+            # The operator's own adapter pin (set on the TUI's New Engagement form) always wins
+            # over whatever the model proposes with "use": it is authority, the model's is a
+            # suggestion. It is only skipped if the pinned tool is no longer installed/eligible
+            # (e.g. removed since the plan was built), in which case the model's own choice below
+            # is honored instead of failing the objective outright.
+            operator_pin = self._operator_tool_pins(engagement_id).get(cap_id)
+            model_pin = choice.get("use") if isinstance(choice.get("use"), str) else None
+            pinned = model_pin
+            if operator_pin:
+                choices = self._tool_choices(cap_id, target_type)
+                if operator_pin in choices:
+                    if model_pin and model_pin != operator_pin:
+                        logger.info(
+                            "[CyberAgent] operator pin %r for %s overrides the model's use=%r",
+                            operator_pin, cap_id, model_pin,
+                        )
+                    pinned = operator_pin
+                    self._audit_emit("tool_pinned", engagement_id=engagement_id, capability=cap_id,
+                                     tool=pinned, default=choices[0], pinned_by="operator")
+                else:
+                    logger.warning(
+                        "[CyberAgent] operator pin %r for %s is no longer installed/eligible; "
+                        "falling back to the model's own choice", operator_pin, cap_id,
+                    )
+
+            if pinned and pinned != operator_pin:
                 choices = self._tool_choices(cap_id, target_type)
                 if pinned not in choices:
                     feedback = (
@@ -788,6 +824,24 @@ class CyberAgent:
         except Exception as exc:  # availability is advisory; the engine is the authority
             logger.debug("[CyberAgent] availability check failed for %s: %s", cap_id, exc)
         return ""
+
+    @staticmethod
+    def _operator_tool_pins(engagement_id: str) -> dict[str, str]:
+        """The adapter pins the operator set on the New Engagement form, if any."""
+        try:
+            return get_tool_pins(engagement_id)
+        except Exception as exc:  # noqa: BLE001 - advisory; never blocks a run
+            logger.debug("[CyberAgent] tool pins unavailable for %s: %s", engagement_id, exc)
+            return {}
+
+    @staticmethod
+    def _operator_seed_cookie(engagement_id: str) -> str | None:
+        """The session cookie the operator seeded, if any. Never logged or echoed to the model."""
+        try:
+            return get_seed_cookie(engagement_id)
+        except Exception as exc:  # noqa: BLE001 - advisory; never blocks a run
+            logger.debug("[CyberAgent] seed cookie unavailable for %s: %s", engagement_id, exc)
+            return None
 
     def _tool_choices(self, cap_id: str, target_type: str) -> list[str]:
         """Ids of the installed tools that may run ``cap_id`` here, default first. Empty if there is no registry."""

@@ -1,10 +1,11 @@
 FROM python:3.12-slim
 
 ARG TARGETARCH=amd64
-ARG FFUF_VERSION=2.1.0
-# SHA-256 of the official ffuf v2.1.0 release tarballs (ffuf_2.1.0_checksums.txt).
-ARG FFUF_SHA256_AMD64=fc2c82736c14dcbea4daf3d3cf3878c1c4773008ba45c2bc0fceba7d17b40bb5
-ARG FFUF_SHA256_ARM64=6ae920d09d5202762fca21967a460c6fb88135bdfa806bee4d3d2c430dcedeea
+ARG FFUF_VERSION=2.3.0
+# SHA-256 of the official ffuf v2.3.0 release tarballs (ffuf_2.3.0_checksums.txt),
+# matching the pin in redops/toolchain/tools.lock.json.
+ARG FFUF_SHA256_AMD64=b2a3c725fcb9da175159682f54d6e9149f2905b00d84d155e7efc5d599975ceb
+ARG FFUF_SHA256_ARM64=e2d712615d53da797ee929006e41f2df5a7960a5353133db9c150ddaa22ae4e8
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     nmap sqlmap ca-certificates curl \
