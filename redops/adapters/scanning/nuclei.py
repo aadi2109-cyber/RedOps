@@ -28,6 +28,28 @@ class NucleiAdapter(ToolAdapter):
             self._tool_version = (result.stdout or result.stderr).strip().split("\n")[0]
         except FileNotFoundError:
             self._tool_version = "not_found"
+            return
+        self._ensure_templates()
+
+    @staticmethod
+    def _ensure_templates() -> None:
+        """`redops tools install` only pins and verifies the nuclei binary — the
+        template set is a separate, unversioned git checkout nuclei itself manages
+        (no fixed release/checksum to pin against, unlike the binary). Without it
+        nuclei refuses to scan at all ("no templates provided for scan"). Best
+        effort, one-time per process: never raises, and a failure here (e.g. no
+        network to github.com) is left for the real scan attempt to report.
+        """
+        templates_dir = Path.home() / "nuclei-templates"
+        if templates_dir.is_dir() and any(templates_dir.glob("**/*.yaml")):
+            return
+        try:
+            subprocess.run(
+                ["nuclei", "-update-templates"],
+                capture_output=True, text=True, timeout=120,
+            )
+        except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+            pass  # execute() will surface a clear failure if templates are still missing
 
     def execute(self, target: str, options: dict) -> subprocess.CompletedProcess:
         engagement_id = str(options.get("engagement_id", uuid4().hex[:8])).replace("/", "_").replace("\\", "_")

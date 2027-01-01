@@ -338,7 +338,44 @@ class TestCyberAgentGuardrails(unittest.TestCase):
 
 
 class TestAgentLoopGuard(unittest.TestCase):
-    def test_repeated_identical_plan_stops_loop(self):
+    def test_repeated_identical_plan_excludes_capability_instead_of_stopping(self):
+        """A capability offered twice with identical options (the planner has nothing
+        else to say about it) is excluded from later plans rather than ending the whole
+        engagement — see PlannerInput.blocked_capabilities. A realistic planner stops
+        proposing it once excluded, so the run settles (no more tasks) instead of
+        hitting the iteration ceiling."""
+        EventBus.reset()
+        task = _task(options={"engagement_id": "eng-1", "ports": "80"})
+        plans = []
+
+        class _Planner:
+            def plan(self, _input):
+                plans.append(1)
+                if "port_scan" in _input.blocked_capabilities:
+                    return ExecutionPlan(tasks=[])
+                return ExecutionPlan(tasks=[_task(options=dict(task.options))])
+
+        executed = []
+        engine = MagicMock()
+
+        async def run(t):
+            executed.append(t)
+            return TaskResult(task_id=t.id, status="gate_blocked")
+        engine.execute_task = run
+        memory = MagicMock()
+        loop = AgentLoop(_Planner(), engine, memory, EventBus.get_instance(),
+                         types.SimpleNamespace(planner=types.SimpleNamespace(
+                             max_loop_iterations=50, max_tool_calls=100)))
+        engagement = types.SimpleNamespace(target="example.com", id="eng-1", goal_description="")
+        asyncio.run(loop.run(engagement))
+        self.assertEqual(len(executed), 1)
+        self.assertEqual(len(plans), 3)  # offered, offered again (duplicate, excluded), then empty
+        self.assertEqual(loop.stop_reason, "")  # graceful settle, not a ceiling stop
+
+    def test_repeated_identical_plan_hits_ceiling_if_planner_never_excludes_it(self):
+        """If the planner keeps offering the identical task regardless of exclusion
+        (never seen in practice, but guarded against), the run still terminates —
+        bounded by the iteration ceiling — instead of looping forever."""
         EventBus.reset()
         task = _task(options={"engagement_id": "eng-1", "ports": "80"})
         plans = []
@@ -358,12 +395,11 @@ class TestAgentLoopGuard(unittest.TestCase):
         memory = MagicMock()
         loop = AgentLoop(_Planner(), engine, memory, EventBus.get_instance(),
                          types.SimpleNamespace(planner=types.SimpleNamespace(
-                             max_loop_iterations=50, max_tool_calls=100)))
+                             max_loop_iterations=5, max_tool_calls=100)))
         engagement = types.SimpleNamespace(target="example.com", id="eng-1", goal_description="")
         asyncio.run(loop.run(engagement))
         self.assertEqual(len(executed), 1)
-        self.assertEqual(len(plans), 2)
-        self.assertIn("duplicate", loop.stop_reason)
+        self.assertLessEqual(len(plans), 6)  # bounded by the iteration ceiling, never unbounded
 
     def test_tool_call_ceiling(self):
         EventBus.reset()

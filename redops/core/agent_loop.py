@@ -21,6 +21,15 @@ from redops.core.planner import ExecutionPlan
 from redops.core.task_contract import LoopGuard
 from redops.core.target import detect_target_type
 
+# Statuses where the same capability run against the same options will always
+# produce the same result again: retrying teaches the graph-walk nothing, so a
+# capability that ends in one of these is excluded from later candidates for
+# the rest of the engagement instead of being offered again (which would just
+# repeat until LoopGuard's duplicate-task check stopped the whole run).
+_DETERMINISTIC_BLOCK_STATUSES = frozenset({
+    "scope_blocked", "opsec_blocked", "capability_unavailable", "invalid_task",
+})
+
 
 @dataclass
 class EngagementResult:
@@ -154,11 +163,15 @@ class AgentLoop:
             max_tool_calls=getattr(planner_cfg, "max_tool_calls", 100),
         )
         self.stop_reason = ""
+        # Capabilities that got a deterministic block this engagement (see
+        # _DETERMINISTIC_BLOCK_STATUSES) and so are left out of later plans:
+        # offering the identical task again would only repeat the same block.
+        blocked_capabilities: set[str] = set()
         while True:
             if self._aborted or self._goal_achieved:
                 break
 
-            plan = await self._plan(engagement, target_type, engagement_id)
+            plan = await self._plan(engagement, target_type, engagement_id, blocked_capabilities)
 
             # Nothing in the active objective can run any more: settle it (naming what did not run)
             # and move to the next objective instead of ending the whole engagement.
@@ -175,14 +188,34 @@ class AgentLoop:
             if self._should_exit(plan, iteration):
                 break
 
-            # Identical work offered again (e.g. a gate-declined capability) or a
-            # tool-call ceiling: stop rather than loop. Advisory; the engine still
-            # authorizes everything that does run.
+            # Identical work offered again (e.g. a capability whose data-derived
+            # options never change, so every attempt fails the same way) or a
+            # tool-call/iteration ceiling.
             refusal = self._admit_plan(plan, guard)
             if refusal:
-                self.stop_reason = refusal
-                logging.getLogger(__name__).warning("[AgentLoop] stopping: %s", refusal)
-                break
+                if guard.stop_reason:
+                    # A real ceiling (iterations/tool-calls): that is a run-wide
+                    # safety limit, not about this one capability — stop here.
+                    self.stop_reason = refusal
+                    logging.getLogger(__name__).warning("[AgentLoop] stopping: %s", refusal)
+                    break
+                # Duplicate of identical work already attempted: offering it again
+                # would just repeat the same outcome. Exclude this capability from
+                # later plans and move on instead of ending the whole engagement.
+                refused_tasks = list(plan.tasks)
+                if plan.parallel_group is not None:
+                    refused_tasks.extend(plan.parallel_group.tasks)
+                obj = self._orchestrator.get_active_objective() if self._orchestrator else None
+                for t in refused_tasks:
+                    blocked_capabilities.add(t.capability)
+                    unrun.append({
+                        "objective": getattr(obj, "description", ""),
+                        "capability": t.capability,
+                        "reason": refusal,
+                    })
+                logging.getLogger(__name__).warning("[AgentLoop] %s", refusal)
+                iteration += 1
+                continue
 
             if plan.gate_required:
                 # Surface gate to CLI; the bus subscriber handles the prompt
@@ -194,19 +227,37 @@ class AgentLoop:
             results = await self._execute(plan)
             await self._update_memory(results, plan=plan, engagement_id=engagement_id)
 
+            plan_tasks = list(plan.tasks)
+            if plan.parallel_group is not None:
+                plan_tasks.extend(plan.parallel_group.tasks)
+
             any_success = False
             for r in results:
                 all_findings.extend(r.findings)
                 if r.status in ("success", "partial"):
                     any_success = True
                     self._consecutive_failures = 0
-                    task = next((t for t in plan.tasks if t.id == r.task_id), None)
+                    task = next((t for t in plan_tasks if t.id == r.task_id), None)
                     # A phase only counts as completed on full coverage; a partial
                     # run produced usable results but is not "done".
                     if r.status == "success" and task and task.phase not in phases_completed:
                         phases_completed.append(task.phase)
                 elif r.status in ("tool_error", "timeout", "parse_error", "audit_blocked"):
                     self._consecutive_failures += 1
+                if r.status in _DETERMINISTIC_BLOCK_STATUSES:
+                    task = next((t for t in plan_tasks if t.id == r.task_id), None)
+                    cap_id = getattr(task, "capability", None) or "?"
+                    blocked_capabilities.add(cap_id)
+                    obj = self._orchestrator.get_active_objective() if self._orchestrator else None
+                    unrun.append({
+                        "objective": getattr(obj, "description", ""),
+                        "capability": cap_id,
+                        "reason": f"blocked: {r.error or r.status}",
+                    })
+                    logging.getLogger(__name__).warning(
+                        "[AgentLoop] %s blocked (%s); excluding it from later plans this engagement",
+                        cap_id, r.error or r.status,
+                    )
 
             # Failure escalation
             if not any_success and results:
@@ -549,7 +600,10 @@ class AgentLoop:
         )
         return report
 
-    async def _plan(self, engagement, target_type, engagement_id: str) -> ExecutionPlan:
+    async def _plan(
+        self, engagement, target_type, engagement_id: str,
+        blocked_capabilities: "set[str] | frozenset[str]" = frozenset(),
+    ) -> ExecutionPlan:
         from redops.core.planner import PlannerInput
 
         obj = self._orchestrator.get_active_objective() if self._orchestrator else None
@@ -562,6 +616,7 @@ class AgentLoop:
             memory=self._memory.get_snapshot(),
             operator_notes=operator_notes,
             engagement_id=engagement_id,
+            blocked_capabilities=frozenset(blocked_capabilities),
         )
         return self._planner.plan(plan_input)
 

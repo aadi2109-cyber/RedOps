@@ -56,6 +56,12 @@ class PlannerInput:
     memory: object
     operator_notes: list[str] = field(default_factory=list)
     engagement_id: str = ""
+    # Capability ids to leave out of this plan's candidates even though their
+    # prerequisites are met — e.g. one the agent loop just saw get stuck in a
+    # scope/opsec block that re-deriving the same options would repeat forever.
+    # Excluding it here lets the graph-walk move on to another candidate (or
+    # settle the objective) instead of offering the identical task again.
+    blocked_capabilities: frozenset[str] = field(default_factory=frozenset)
 
 
 class Planner:
@@ -88,6 +94,11 @@ class Planner:
         # 3. Filter: runbook exclusions
         excluded = getattr(runbook, "excluded_capabilities", []) if runbook else []
         unblocked = [c for c in unblocked if c.id not in excluded]
+
+        # 3a. Filter: capabilities the caller marked stuck for this run (see
+        # PlannerInput.blocked_capabilities above).
+        if input.blocked_capabilities:
+            unblocked = [c for c in unblocked if c.id not in input.blocked_capabilities]
 
         # 3b. Filter: runbook phases — mirrors PolicyEngine.evaluate's authoritative
         # phase check, so the planner stops proposing tasks PolicyEngine will reject.
@@ -514,6 +525,86 @@ class Planner:
             if http_ports:
                 options["ports"] = http_ports
 
+        elif cap.id == "vuln_scan":
+            # nuclei (the vuln_scan adapter) reads a single options["port"], same as
+            # "exploitation" below — without this branch it always falls back to the
+            # capability's default_port=80, which is wrong (and scope_blocked) for any
+            # target that serves HTTP on a non-standard port, e.g. 8080/3000/32768.
+            port_findings = self._memory.get_findings(
+                engagement_id=engagement_id,
+                filters={"type": "open_port"},
+            )
+            http_ports = sorted([
+                int(getattr(f, "port", 0)) for f in port_findings
+                if getattr(f, "port", None)
+                and getattr(f, "evidence", {}).get("service", "") in ("http", "http-alt", "https", "https-alt", "")
+            ])
+            if http_ports:
+                options["port"] = http_ports[0]
+
+        elif cap.id in ("credential_exploitation", "xss_exploitation", "custom_request"):
+            # These adapters (credential_check/dalfox/custom_request) all read a single
+            # options["port"]/["path"], same shape as "exploitation" below. Without this
+            # branch they fall back to default_port=80, which is wrong (and scope_blocked)
+            # for a target on a non-standard port.
+            port_findings = self._memory.get_findings(
+                engagement_id=engagement_id,
+                filters={"type": "open_port"},
+            )
+            http_ports = sorted([
+                int(getattr(f, "port", 0)) for f in port_findings
+                if getattr(f, "port", None)
+                and getattr(f, "evidence", {}).get("service", "") in ("http", "http-alt", "")
+                and int(getattr(f, "port", 0)) not in (443, 8443)
+            ])
+            if http_ports:
+                options["port"] = http_ports[0]
+            path_findings = self._memory.get_findings(
+                engagement_id=engagement_id,
+                filters={"type": "web_path"},
+            )
+            if path_findings:
+                f0 = path_findings[0]
+                # The Finding's own .path field (set by the producing adapter, e.g.
+                # ffuf) holds the real discovered path; evidence["path"] is not a
+                # key ffuf's finding evidence actually has (it uses "value"), so
+                # reading it here always silently fell back to "/".
+                ev = getattr(f0, "evidence", {}) or {}
+                options["path"] = getattr(f0, "path", None) or ev.get("value") or ev.get("path", "/")
+
+        elif cap.id in ("ssrf_exploitation", "cmdi_exploitation"):
+            # ssrf_probe/cmdi_probe read options["targets"]: a list of {url, params, method},
+            # the same shape web_vuln_scan already builds from discovered form/param findings.
+            # Without this branch they always get options={} and silently probe nothing.
+            form_findings = self._memory.get_findings(
+                engagement_id=engagement_id,
+                filters={"type__in": ["web_form", "web_param"]},
+            )
+            options["targets"] = [
+                {
+                    "url": getattr(f, "evidence", {}).get("url", getattr(f, "target", "")),
+                    "params": getattr(f, "evidence", {}).get("params", []),
+                    "method": getattr(f, "evidence", {}).get("method", "GET"),
+                }
+                for f in form_findings
+            ]
+            # The policy scope check only ever looks at options["port"]/["ports"] (it
+            # has no idea "targets" holds full URLs with their own ports) and falls
+            # back to the capability's default_port=80 when neither is set — wrongly
+            # scope-blocking these two even though every request in "targets" is to
+            # an already-verified in-scope port. Same fix as web_vuln_scan below.
+            port_findings = self._memory.get_findings(
+                engagement_id=engagement_id,
+                filters={"type": "open_port"},
+            )
+            http_ports = sorted([
+                int(getattr(f, "port", 0)) for f in port_findings
+                if getattr(f, "port", None)
+                and getattr(f, "evidence", {}).get("service", "") in ("http", "http-alt", "https", "https-alt", "")
+            ])
+            if http_ports:
+                options["ports"] = http_ports
+
         elif cap.id == "web_vuln_scan":
             form_findings = self._memory.get_findings(
                 engagement_id=engagement_id,
@@ -577,8 +668,13 @@ class Planner:
                 filters={"type": "web_path"},
             )
             if path_findings:
-                ev = getattr(path_findings[0], "evidence", {}) or {}
-                options["path"] = ev.get("path", "/")
+                f0 = path_findings[0]
+                # The Finding's own .path field (set by the producing adapter, e.g.
+                # ffuf) holds the real discovered path; evidence["path"] is not a
+                # key ffuf's finding evidence actually has (it uses "value"), so
+                # reading it here always silently fell back to "/".
+                ev = getattr(f0, "evidence", {}) or {}
+                options["path"] = getattr(f0, "path", None) or ev.get("value") or ev.get("path", "/")
 
         # Layer 3: LLM-suggested options override data-derived ones
         # (LLM has seen the goal and full context — trust it for specific values)

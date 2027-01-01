@@ -37,6 +37,16 @@ Some projects publish checksums under their own file names, so `update_tools_loc
 (`rustscan`, `amass`, `naabu`, `katana`, `gobuster`, `gau`). Those pins were checked by hand against the project's
 published checksums, and the script's header says how; re-pin them the same way.
 
+## nuclei templates
+
+`nuclei` needs its template set (a separate, unpinned git checkout nuclei manages itself — there is no
+fixed release/checksum to verify it against, unlike the binary) to scan at all; with none it fails every
+run with `no templates provided for scan`. `NucleiAdapter.prepare()` checks `~/nuclei-templates` and runs
+`nuclei -update-templates` once per process if it looks empty, best effort. That needs network access to
+GitHub; if it is not available (offline host, a scoped proxy token, a blocked network policy), fetch the
+templates yourself — `nuclei -update-templates`, or put a copy at `~/nuclei-templates` (nuclei's own default
+location) — before running `vuln_scan`.
+
 ## Docker
 
 ```
