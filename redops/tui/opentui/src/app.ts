@@ -102,6 +102,8 @@ export class App implements Ctx {
     workflow?: string
     workflow_options?: string[]
     knowledge?: string[]
+    tool_pins?: string[]
+    cookie?: string
   }) {
     try {
       const res = await this.bridge.call<PlanInfo>("plan", values)

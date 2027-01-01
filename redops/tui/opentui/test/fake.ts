@@ -110,6 +110,11 @@ export function baseBridge(): FakeBridge {
     workflows: [{ id: "web-recon", name: "Web recon", source: "~/.redops/workflows/web-recon.yaml" }], workflow_errors: [],
     knowledge: ["sqli"], knowledge_errors: [],
   })
+  b.handlers.adapters = () => ({
+    capabilities: {
+      port_scan: [{ tool_id: "rustscan", default: true }, { tool_id: "naabu", default: false }],
+    },
+  })
   b.handlers.audit = () => auditOk
   b.handlers.findings = () => findingsInfo()
   b.handlers.export = () => ({ dir: "engagements/eng-1", report: "engagements/eng-1/report.md", findings: "engagements/eng-1/findings.json", issues: 2, surface: 1, total: 3 })

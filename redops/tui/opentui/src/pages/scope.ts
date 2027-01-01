@@ -14,7 +14,9 @@ interface EngagementRow {
   live: boolean
 }
 
-const FIELDS = ["target", "scope", "runbook", "goal", "workflow", "options", "knowledge", "context"] as const
+const FIELDS = [
+  "target", "scope", "runbook", "goal", "workflow", "options", "knowledge", "adapters", "cookie", "context",
+] as const
 type Field = (typeof FIELDS)[number]
 
 function statusColor(r: EngagementRow): string {
@@ -41,7 +43,9 @@ export class ScopePage extends Page {
   private limits: ContextLimits | null = null
   private contextLine: TextRenderable
   private extLine: TextRenderable
+  private adaptersLine: TextRenderable
   private extensions: { workflows: Array<{ id: string }>; knowledge: string[] } | null = null
+  private adapters: Record<string, Array<{ tool_id: string; default: boolean }>> | null = null
 
   constructor(ctx: ConstructorParameters<typeof Page>[0]) {
     super(ctx)
@@ -52,7 +56,8 @@ export class ScopePage extends Page {
     this.detail = this.text([], { height: 1 })
     top.add(this.detail)
 
-    const form = this.panel("NEW ENGAGEMENT · LAUNCH (n)", { height: 21, paddingX: 1 })
+    const form = this.panel("NEW ENGAGEMENT · LAUNCH (n)", { height: 25, paddingX: 1 })
+    this.adaptersLine = this.text([], { height: 1 })
     const placeholders: Record<Field, string> = {
       target: "http://localhost:32768",
       scope: "dvwa_scope.yaml",
@@ -61,6 +66,8 @@ export class ScopePage extends Page {
       workflow: "optional workflow file, e.g. ~/.redops/workflows/web-recon.yaml",
       options: "optional workflow options, e.g. web_ports=80,443",
       knowledge: "optional knowledge packs, comma separated",
+      adapters: "optional adapter pins, e.g. port_scan=naabu web_path_discovery=gobuster",
+      cookie: "optional session cookie, e.g. PHPSESSID=...",
       context: "automatic (type tokens such as 24000 or 24k, up/down to slide)",
     }
     for (const f of FIELDS) {
@@ -79,9 +86,12 @@ export class ScopePage extends Page {
         workflow: "WORKFLOW FILE (runs before the objectives)",
         options: "WORKFLOW OPTIONS (NAME=VALUE, separated by spaces)",
         knowledge: "KNOWLEDGE PACKS (notes the model is given)",
+        adapters: "ADAPTER PINS (CAPABILITY=TOOL, separated by spaces)",
+        cookie: "SESSION COOKIE (seeds exploitation/xss_exploitation; shown in clear text)",
       }
       form.add(this.text([[dim(labels[f] ?? f.toUpperCase())]], { height: 1 }))
       form.add(input)
+      if (f === "adapters") form.add(this.adaptersLine)
     }
     this.extLine = this.text([], { height: 1 })
     form.add(this.extLine)
@@ -111,6 +121,11 @@ export class ScopePage extends Page {
         this.extensions = await this.ctx.bridge.call("extensions")
         this.drawExtensions()
       }
+      if (!this.adapters) {
+        const a = await this.ctx.bridge.call<{ capabilities: Record<string, Array<{ tool_id: string; default: boolean }>> }>("adapters")
+        this.adapters = a.capabilities
+        this.drawAdapters()
+      }
     } catch (e) {
       this.ctx.notify(`Cannot load engagements: ${(e as Error).message}`, "error")
     }
@@ -128,6 +143,17 @@ export class ScopePage extends Page {
     const wf = e.workflows.map((w) => w.id).join(", ") || "none installed"
     const kp = e.knowledge.join(", ") || "none"
     this.extLine.content = styled([[dim(`installed workflows: ${wf} · knowledge packs: ${kp}`)]])
+  }
+
+  /** What the adapters field may pin: only capabilities with more than one installed adapter. */
+  private drawAdapters() {
+    const a = this.adapters
+    if (!a) return
+    const caps = Object.keys(a)
+    const text = caps.length
+      ? caps.map((cap) => `${cap}: ${a[cap].map((t) => t.tool_id + (t.default ? " (default)" : "")).join(", ")}`).join(" · ")
+      : "none (every capability has at most one installed adapter)"
+    this.adaptersLine.content = styled([[dim(`adapters: ${text}`)]])
   }
 
   /** The slider: up/down moves the budget one step and writes it into the textbox. */
@@ -251,6 +277,8 @@ export class ScopePage extends Page {
     if (v.options) extra.workflow_options = v.options.split(/\s+/).filter(Boolean)
     const knowledge = v.knowledge.split(",").map((s) => s.trim()).filter(Boolean)
     if (knowledge.length) extra.knowledge = knowledge
+    if (v.adapters) extra.tool_pins = v.adapters.split(/\s+/).filter(Boolean)
+    if (v.cookie) extra.cookie = v.cookie
     await this.ctx.openPlan({
       target: v.target, scope: v.scope, runbook: v.runbook || "full-pentest", goal: v.goal, context_budget, ...extra,
     })

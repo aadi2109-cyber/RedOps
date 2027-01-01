@@ -72,7 +72,9 @@ test("new run: the plan is shown, Esc starts nothing, y confirms exactly that pl
   await key("return") // goal -> workflow
   await key("return") // workflow -> options
   await key("return") // options -> knowledge
-  await key("return") // knowledge -> context size
+  await key("return") // knowledge -> adapters
+  await key("return") // adapters -> cookie
+  await key("return") // cookie -> context size
   await key("return") // context size -> plan
   expect(b.called("plan")[0].params).toEqual({
     target: "http://app.test", scope: "scope.yaml", runbook: "full-pentest", goal: "", context_budget: null,
@@ -359,7 +361,7 @@ async function toContextField(key: (n: string) => Promise<void>, type: (t: strin
   await type("http://app.test")
   await key("tab")
   await type("scope.yaml")
-  for (let i = 0; i < 6; i++) await key("tab") // runbook, goal, workflow, options, knowledge, context size
+  for (let i = 0; i < 8; i++) await key("tab") // runbook, goal, workflow, options, knowledge, adapters, cookie, context size
 }
 
 test("context size: the textbox accepts 24k, the line shows the share of the window, and the plan gets the number", async () => {
@@ -393,12 +395,50 @@ test("new run form: a workflow file, its options and knowledge packs go into the
   const f = await frame()
   expect(f).toContain("installed workflows: web-recon")
   expect(f).toContain("knowledge packs: sqli")
-  await key("tab")
+  for (let i = 0; i < 3; i++) await key("tab") // adapters, cookie, context size
   await key("return")
   expect(b.called("plan")[0].params).toEqual({
     target: "http://app.test", scope: "scope.yaml", runbook: "full-pentest", goal: "", context_budget: null,
     workflow: "~/.redops/workflows/web-recon.yaml", workflow_options: ["web_ports=80,443", "depth=2"], knowledge: ["sqli", "xss"],
   })
+})
+
+test("new run form: the adapters hint line lists only capabilities with more than one installed adapter", async () => {
+  const b = baseBridge()
+  const { frame } = await boot(b)
+  const f = await frame()
+  expect(f).toContain("adapters: port_scan: rustscan (default), naabu")
+})
+
+test("new run form: an adapter pin and a session cookie go into the plan", async () => {
+  const b = baseBridge()
+  b.handlers.plan = () => planInfo()
+  const { key, type } = await boot(b)
+  await key("n")
+  await type("http://app.test")
+  await key("tab")
+  await type("scope.yaml")
+  for (let i = 0; i < 6; i++) await key("tab") // runbook, goal, workflow, options, knowledge, adapters
+  await type("port_scan=naabu")
+  await key("tab")
+  await type("PHPSESSID=abc123")
+  await key("tab")
+  await key("return")
+  expect(b.called("plan")[0].params).toEqual({
+    target: "http://app.test", scope: "scope.yaml", runbook: "full-pentest", goal: "", context_budget: null,
+    tool_pins: ["port_scan=naabu"], cookie: "PHPSESSID=abc123",
+  })
+})
+
+test("new run form: leaving adapters and cookie blank sends neither", async () => {
+  const b = baseBridge()
+  b.handlers.plan = () => planInfo()
+  const { key, type } = await boot(b)
+  await toContextField(key, type)
+  await key("return")
+  const params = b.called("plan")[0].params
+  expect(params).not.toHaveProperty("tool_pins")
+  expect(params).not.toHaveProperty("cookie")
 })
 
 test("context size: up and down slide the value inside the model's limits", async () => {
