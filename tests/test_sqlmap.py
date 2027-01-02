@@ -48,5 +48,50 @@ class TestCommand(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("-u") + 1], "https://app.example.com:8443/")
 
 
+class TestNoFormsIsNotAFailure(unittest.TestCase):
+    """Regression: sqlmap exits 1 — the same code it uses for a real
+    malfunction — when --forms finds no <form> at all on the given URL. That
+    is a legitimate negative result (the page just isn't a form page), not a
+    tool failure, so it must not be reported as one.
+    """
+
+    _NO_FORMS_STDOUT = (
+        "[*] starting @ 09:04:01 /2027-01-02/\n"
+        "[09:04:01] [CRITICAL] there were no forms found at the given target URL\n"
+        "[09:04:01] [WARNING] your sqlmap version is outdated\n"
+        "[*] ending @ 09:04:01 /2027-01-02/\n"
+    )
+
+    def _run(self, stdout: str, returncode: int = 1) -> SqlmapAdapter:
+        # Patch the low-level subprocess runner (not SqlmapAdapter.run_command
+        # itself), so the real ToolAdapter.run_command still executes and
+        # records into self.report exactly as it would for a live sqlmap run.
+        a = SqlmapAdapter()
+
+        def fake(command, **kw):
+            return subprocess.CompletedProcess(command, returncode, stdout, "")
+
+        with mock.patch("redops.adapters.base.run_command", side_effect=fake):
+            a.execute("app.example.com", {"path": "/"})
+        a.cleanup()
+        return a
+
+    def test_no_forms_found_is_reclassified_as_clean(self):
+        a = self._run(self._NO_FORMS_STDOUT)
+        self.assertEqual(a.report.failed, 0)
+        self.assertEqual(a.report.completed, 1)
+        self.assertEqual(a.report.errors, [])
+
+    def test_other_nonzero_exits_are_left_as_real_failures(self):
+        a = self._run("[09:04:01] [CRITICAL] unable to connect to the target URL\n")
+        self.assertEqual(a.report.failed, 1)
+        self.assertEqual(a.report.completed, 0)
+
+    def test_success_exit_is_unaffected(self):
+        a = self._run("sqlmap identified the following injection point(s)\n", returncode=0)
+        self.assertEqual(a.report.failed, 0)
+        self.assertEqual(a.report.completed, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import subprocess
 from abc import ABC, abstractmethod
 from typing import Any
@@ -12,6 +13,23 @@ from redops.core.supervision import CancelToken, run_command
 # Failures an HTTP adapter should expect and record. Anything else (TypeError,
 # KeyError, ...) is a bug and must surface at the execution boundary.
 EXPECTED_HTTP_ERRORS = (OSError, HttpProtocolError, DestinationRejected)
+
+# Many CLI tools (sqlmap chief among them) print a routine trailer line — a
+# timestamp, a "done" banner — after the line that actually explains a
+# failure. Blindly taking the literal last line of output hides the real
+# reason behind that trailer. Prefer the last line that looks like an error
+# report; only fall back to the literal last line if nothing matches.
+_ERROR_LINE_RE = re.compile(r"\b(error|critical|fatal|exception)\b", re.IGNORECASE)
+
+
+def _error_tail(text: str) -> str:
+    lines = [ln.strip() for ln in text.strip().splitlines() if ln.strip()]
+    if not lines:
+        return ""
+    for line in reversed(lines):
+        if _ERROR_LINE_RE.search(line):
+            return line
+    return lines[-1]
 
 
 class ScopeViolationError(Exception):
@@ -63,9 +81,9 @@ class ToolAdapter(ABC):
             self.report.record_failure(ErrorKind.TOOL_MISSING, f"{command[0]} is not installed", command[0])
             raise
         if proc.returncode != 0:
-            tail = (proc.stderr or proc.stdout or "").strip().splitlines()[-1:] or [""]
+            tail = _error_tail(proc.stderr or proc.stdout or "")
             self.report.record_failure(
-                ErrorKind.TOOL_EXIT, f"{command[0]} exited with {proc.returncode}: {tail[0][:200]}", command[0],
+                ErrorKind.TOOL_EXIT, f"{command[0]} exited with {proc.returncode}: {tail[:200]}", command[0],
             )
         else:
             self.report.record_ok()
