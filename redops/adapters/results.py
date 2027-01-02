@@ -108,6 +108,26 @@ class OperationReport:
         else:
             self.record_failure(kind, message, target)
 
+    def accept_as_clean(self) -> bool:
+        """Reclassify the most recent TOOL_EXIT failure as a normal, zero-activity
+        success, and return whether one was found to reclassify.
+
+        Some tools fold "nothing to do here" into the same non-zero exit code as
+        a real malfunction (e.g. sqlmap exits 1 — with no findings and no other
+        problem — when its ``--forms`` crawl finds no HTML form at all on the
+        given URL). That is a legitimate negative result, not a tool failure, so
+        an adapter that has confirmed the benign reason for the non-zero exit
+        calls this right after ``run_command`` records it, instead of leaving it
+        to make the whole run (and any capability waiting on it) look failed.
+        """
+        if self.errors and self.errors[-1].kind == ErrorKind.TOOL_EXIT:
+            self.errors.pop()
+            self.failed -= 1
+            self.attempted -= 1
+            self.record_ok()
+            return True
+        return False
+
     def record_skipped(self, message: str, target: str = "") -> None:
         """A policy refusal. Not a coverage failure, but never silent and never retried."""
         self.skipped += 1

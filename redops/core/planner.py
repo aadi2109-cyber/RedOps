@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import urllib.parse
 from dataclasses import dataclass, field
 from uuid import uuid4
 
@@ -663,18 +664,31 @@ class Planner:
             ])
             if http_ports:
                 options["port"] = http_ports[0]
-            path_findings = self._memory.get_findings(
+            # Prefer a form_crawler-confirmed web_form finding: its URL is known
+            # to actually have an HTML <form> on it, which is what sqlmap's
+            # --forms crawl needs to find anything. Falling back to a generic
+            # web_path (e.g. a directory ffuf happened to find) risks landing
+            # sqlmap on a page with no form at all to test.
+            form_findings = self._memory.get_findings(
                 engagement_id=engagement_id,
-                filters={"type": "web_path"},
+                filters={"type": "web_form"},
             )
-            if path_findings:
-                f0 = path_findings[0]
-                # The Finding's own .path field (set by the producing adapter, e.g.
-                # ffuf) holds the real discovered path; evidence["path"] is not a
-                # key ffuf's finding evidence actually has (it uses "value"), so
-                # reading it here always silently fell back to "/".
-                ev = getattr(f0, "evidence", {}) or {}
-                options["path"] = getattr(f0, "path", None) or ev.get("value") or ev.get("path", "/")
+            if form_findings:
+                form_url = (getattr(form_findings[0], "evidence", {}) or {}).get("url", "")
+                options["path"] = urllib.parse.urlparse(form_url).path or "/"
+            else:
+                path_findings = self._memory.get_findings(
+                    engagement_id=engagement_id,
+                    filters={"type": "web_path"},
+                )
+                if path_findings:
+                    f0 = path_findings[0]
+                    # The Finding's own .path field (set by the producing adapter, e.g.
+                    # ffuf) holds the real discovered path; evidence["path"] is not a
+                    # key ffuf's finding evidence actually has (it uses "value"), so
+                    # reading it here always silently fell back to "/".
+                    ev = getattr(f0, "evidence", {}) or {}
+                    options["path"] = getattr(f0, "path", None) or ev.get("value") or ev.get("path", "/")
 
         # Layer 3: LLM-suggested options override data-derived ones
         # (LLM has seen the goal and full context — trust it for specific values)

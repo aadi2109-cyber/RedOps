@@ -62,6 +62,13 @@ def _web_param(url: str, param: str, method: str = "GET") -> Finding:
                    evidence={"url": url, "params": [param], "method": method})
 
 
+def _web_form(url: str, param: str, method: str = "POST") -> Finding:
+    # Matches form_crawler's real adapter output: evidence["url"] is the
+    # form's own submit URL, confirmed to actually have an HTML <form> on it.
+    return Finding(engagement_id=ENG, phase="scanning", title=url, type="web_form", target=url,
+                   evidence={"url": url, "params": [param], "method": method})
+
+
 class TestPortDerivation(unittest.TestCase):
     """vuln_scan/credential_exploitation/xss_exploitation/custom_request all read a
     single options["port"], same shape as the pre-existing "exploitation" branch."""
@@ -130,6 +137,28 @@ class TestExploitationPathFromFinding(unittest.TestCase):
         planner = _planner([_open_port(8080)])
         options = planner._build_options(get_capability("exploitation"), TARGET, ENG)
         self.assertNotIn("path", options)  # nothing discovered yet — no fallback forced
+
+
+class TestExploitationPrefersAConfirmedForm(unittest.TestCase):
+    """Regression: sqlmap's --forms crawl needs an actual <form> on the page it
+    is pointed at. A generic web_path (e.g. a bare directory ffuf found) gives
+    no such guarantee and sqlmap exits with "no forms found" when it has none —
+    so a form_crawler-confirmed web_form finding must win when one exists.
+    """
+
+    def test_web_form_finding_wins_over_a_generic_web_path(self):
+        planner = _planner([
+            _open_port(8080),
+            _web_path("/robots.txt"),
+            _web_form("http://127.0.0.1:8080/vulnerabilities/sqli/", "id"),
+        ])
+        options = planner._build_options(get_capability("exploitation"), TARGET, ENG)
+        self.assertEqual(options["path"], "/vulnerabilities/sqli/")
+
+    def test_falls_back_to_web_path_when_no_form_was_confirmed(self):
+        planner = _planner([_open_port(8080), _web_path("/products")])
+        options = planner._build_options(get_capability("exploitation"), TARGET, ENG)
+        self.assertEqual(options["path"], "/products")
 
 
 if __name__ == "__main__":

@@ -71,6 +71,24 @@ class TestClassification(unittest.TestCase):
             r.record_failure(ErrorKind.NETWORK, "x")
         self.assertEqual((r.failed, len(r.errors), r.errors_truncated), (500, 50, 450))
 
+    def test_accept_as_clean_reclassifies_a_tool_exit_as_success(self):
+        r = OperationReport()
+        r.record_failure(ErrorKind.TOOL_EXIT, "sqlmap exited with 1: no forms found")
+        self.assertTrue(r.accept_as_clean())
+        self.assertEqual((r.completed, r.failed, len(r.errors)), (1, 0, 0))
+        self.assertIs(classify_outcome(r, 0), AdapterOutcome.SUCCESS)
+
+    def test_accept_as_clean_does_nothing_without_a_tool_exit(self):
+        r = OperationReport()
+        r.record_failure(ErrorKind.NETWORK, "connection reset")
+        self.assertFalse(r.accept_as_clean())
+        self.assertEqual((r.completed, r.failed, len(r.errors)), (0, 1, 1))
+
+    def test_accept_as_clean_on_an_empty_report_does_nothing(self):
+        r = OperationReport()
+        self.assertFalse(r.accept_as_clean())
+        self.assertEqual((r.completed, r.failed), (0, 0))
+
 
 class TestRetryPolicy(unittest.TestCase):
     def test_table(self):
@@ -223,6 +241,22 @@ class TestEngineOutcomes(unittest.TestCase):
         self.assertEqual(result.result.errors[0].kind, ErrorKind.TOOL_EXIT)
         self.assertIn("exited with 3: oops", result.result.errors[0].message)
         self.assertEqual(adapter.calls, 2)
+
+    def test_tool_exit_error_message_skips_a_trailing_banner_line(self):
+        # Regression: a tool (e.g. sqlmap) that prints a real error line and
+        # then a routine trailer (a timestamp/"done" banner) on exit must have
+        # the real line surfaced, not the trailer that happens to be last.
+        script = (
+            "echo '[*] starting'; "
+            "echo '[09:03:48] [CRITICAL] there were no forms found at the given target url'; "
+            "echo '[*] ending @ 09:03:48 /2027-01-02/'; "
+            "exit 1"
+        )
+        adapter = _Adapter(lambda a: a.run_command(["sh", "-c", script]))
+        _, result, _ = _run(adapter)
+        self.assertIs(result.outcome, AdapterOutcome.FAILED)
+        self.assertIn("CRITICAL", result.result.errors[0].message)
+        self.assertNotIn("ending @", result.result.errors[0].message)
 
     def test_zero_exit_is_success(self):
         _, result, _ = _run(_Adapter(lambda a: a.run_command(["true"])))
