@@ -21,6 +21,9 @@ export interface Ctx {
     workflow?: string
     workflow_options?: string[]
     knowledge?: string[]
+    tool_pins?: string[]
+    cookie?: string
+    no_llm?: boolean
   }): Promise<void>
   select(engagementId: string): void
 }

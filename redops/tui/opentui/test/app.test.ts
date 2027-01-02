@@ -69,7 +69,8 @@ test("new run: the plan is shown, Esc starts nothing, y confirms exactly that pl
   await key("return") // validates the scope and moves on to runbook
   expect(b.called("scope_preview").length).toBeGreaterThan(0)
   await key("return") // runbook -> goal
-  await key("return") // goal -> workflow
+  await key("return") // goal -> no_llm
+  await key("return") // no_llm -> workflow
   await key("return") // workflow -> options
   await key("return") // options -> knowledge
   await key("return") // knowledge -> adapters
@@ -361,7 +362,7 @@ async function toContextField(key: (n: string) => Promise<void>, type: (t: strin
   await type("http://app.test")
   await key("tab")
   await type("scope.yaml")
-  for (let i = 0; i < 8; i++) await key("tab") // runbook, goal, workflow, options, knowledge, adapters, cookie, context size
+  for (let i = 0; i < 9; i++) await key("tab") // runbook, goal, no_llm, workflow, options, knowledge, adapters, cookie, context size
 }
 
 test("context size: the textbox accepts 24k, the line shows the share of the window, and the plan gets the number", async () => {
@@ -386,7 +387,7 @@ test("new run form: a workflow file, its options and knowledge packs go into the
   await type("http://app.test")
   await key("tab")
   await type("scope.yaml")
-  for (let i = 0; i < 3; i++) await key("tab") // runbook, goal, workflow
+  for (let i = 0; i < 4; i++) await key("tab") // runbook, goal, no_llm, workflow
   await type("~/.redops/workflows/web-recon.yaml")
   await key("tab")
   await type("web_ports=80,443  depth=2")
@@ -410,6 +411,46 @@ test("new run form: the adapters hint line lists only capabilities with more tha
   expect(f).toContain("adapters: port_scan: rustscan (default), naabu")
 })
 
+test("new run form: typing yes in no-llm mode sends no_llm: true", async () => {
+  const b = baseBridge()
+  b.handlers.plan = () => planInfo()
+  const { key, type } = await boot(b)
+  await key("n")
+  await type("http://app.test")
+  await key("tab")
+  await type("scope.yaml")
+  for (let i = 0; i < 3; i++) await key("tab") // runbook, goal, no_llm
+  await type("yes")
+  for (let i = 0; i < 6; i++) await key("tab") // workflow, options, knowledge, adapters, cookie, context size
+  await key("return")
+  expect(b.called("plan")[0].params).toEqual({
+    target: "http://app.test", scope: "scope.yaml", runbook: "full-pentest", goal: "", context_budget: null,
+    no_llm: true,
+  })
+})
+
+test("new run form: leaving no-llm mode blank sends nothing, and an unrecognised value is refused", async () => {
+  const b = baseBridge()
+  b.handlers.plan = () => planInfo()
+  const { frame, key, type } = await boot(b)
+  await toContextField(key, type)
+  await key("return")
+  expect(b.called("plan")[0].params).not.toHaveProperty("no_llm")
+
+  const b2 = baseBridge()
+  const { key: key2, type: type2, frame: frame2 } = await boot(b2)
+  await key2("n")
+  await type2("http://app.test")
+  await key2("tab")
+  await type2("scope.yaml")
+  for (let i = 0; i < 3; i++) await key2("tab") // runbook, goal, no_llm
+  await type2("maybe")
+  for (let i = 0; i < 6; i++) await key2("tab") // workflow, options, knowledge, adapters, cookie, context size
+  await key2("return")
+  expect(await frame2()).toContain("type yes or leave empty")
+  expect(b2.called("plan")).toHaveLength(0)
+})
+
 test("new run form: an adapter pin and a session cookie go into the plan", async () => {
   const b = baseBridge()
   b.handlers.plan = () => planInfo()
@@ -418,7 +459,7 @@ test("new run form: an adapter pin and a session cookie go into the plan", async
   await type("http://app.test")
   await key("tab")
   await type("scope.yaml")
-  for (let i = 0; i < 6; i++) await key("tab") // runbook, goal, workflow, options, knowledge, adapters
+  for (let i = 0; i < 7; i++) await key("tab") // runbook, goal, no_llm, workflow, options, knowledge, adapters
   await type("port_scan=naabu")
   await key("tab")
   await type("PHPSESSID=abc123")

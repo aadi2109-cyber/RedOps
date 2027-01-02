@@ -140,6 +140,7 @@ export interface Snapshot {
   goal: string
   scope_path: string
   context_budget?: number | null
+  no_llm?: boolean
   runbook_gates?: string[]
   report?: string
   report_md?: string

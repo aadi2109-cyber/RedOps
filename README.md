@@ -38,7 +38,7 @@ redops start --target app.example --scope scope.yaml     # shows the plan, asks 
 redops db-status                                         # stores, schema versions, integrity
 redops start --target app.example --scope scope.yaml --no-llm   # no model is called (docs/no-llm-mode.md)
 redops report --engagement-id eng-1a2b3c4d               # report.md + findings.json (docs/handoff-report.md)
-redops tui                                               # operator TUI (needs Bun; see docs/tui.md)
+redops tui                                               # operator TUI, with its own NO-LLM MODE switch on the new-run form (needs Bun; see docs/tui.md)
 redops start --target app.example --scope scope.yaml --workflow my.yaml --workflow-option web_ports=80,8080   # a workflow file (docs/workflows.md)
 redops start --target app.example --scope scope.yaml --knowledge error-based-sqli   # notes for the model (docs/knowledge-packs.md)
 redops workflow list|validate|proposals|approve|reject   # workflow files and model proposals
