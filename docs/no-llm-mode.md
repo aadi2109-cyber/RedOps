@@ -2,7 +2,9 @@
 
 `redops start --no-llm` (or `REDOPS_LLM_ENABLED=false`) runs an engagement without calling any model.
 `redops plan --no-llm` previews it. It is for runs where no model is available, allowed or wanted, and for
-repeatable runs: the same runbook and target take the same path.
+repeatable runs: the same runbook and target take the same path. The operator TUI (`redops tui`) has the same
+switch as a **No-LLM mode** field on the new-engagement form (Scope page, `n`; `docs/tui.md`): type `yes` there
+instead of passing `--no-llm`.
 
 ## What it does
 

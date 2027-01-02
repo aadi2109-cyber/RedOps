@@ -112,7 +112,8 @@ export class CockpitPage extends Page {
     }
     this.head.content = styled([
       [bolded("Operator Cockpit"), dim(` › ${s.target} · ${s.engagement_id}`), s.goal ? dim(` · Goal: ${clip(s.goal, 60)}`) : plain(""),
-       dim(` · Context: ${s.context_budget ? fmtTokens(s.context_budget) : "auto"}`)],
+       dim(` · Context: ${s.context_budget ? fmtTokens(s.context_budget) : "auto"}`),
+       s.no_llm ? bolded("  · LLM: OFF", C.tertiary) : plain("")],
     ])
     const bannerLines: Line[] = banners(s).map((b) => [bolded(b.text, b.color)])
     if (s.report_md || s.report) bannerLines.push([dim("report: "), plain(s.report_md || s.report || ""), dim("   (5 Findings · e exports)")])

@@ -15,7 +15,7 @@ interface EngagementRow {
 }
 
 const FIELDS = [
-  "target", "scope", "runbook", "goal", "workflow", "options", "knowledge", "adapters", "cookie", "context",
+  "target", "scope", "runbook", "goal", "no_llm", "workflow", "options", "knowledge", "adapters", "cookie", "context",
 ] as const
 type Field = (typeof FIELDS)[number]
 
@@ -56,13 +56,14 @@ export class ScopePage extends Page {
     this.detail = this.text([], { height: 1 })
     top.add(this.detail)
 
-    const form = this.panel("NEW ENGAGEMENT · LAUNCH (n)", { height: 25, paddingX: 1 })
+    const form = this.panel("NEW ENGAGEMENT · LAUNCH (n)", { height: 27, paddingX: 1 })
     this.adaptersLine = this.text([], { height: 1 })
     const placeholders: Record<Field, string> = {
       target: "http://localhost:32768",
       scope: "dvwa_scope.yaml",
       runbook: "full-pentest",
       goal: "optional goal",
+      no_llm: "empty = LLM on; type yes to call no model",
       workflow: "optional workflow file, e.g. ~/.redops/workflows/web-recon.yaml",
       options: "optional workflow options, e.g. web_ports=80,443",
       knowledge: "optional knowledge packs, comma separated",
@@ -82,6 +83,7 @@ export class ScopePage extends Page {
       input.on("enter", () => void this.submitField(f))
       this.inputs[f] = input
       const labels: Partial<Record<Field, string>> = {
+        no_llm: "NO-LLM MODE (yes = call no model; runbook templates and the default planner order are used)",
         context: "CONTEXT SIZE (tokens of findings the model sees each step)",
         workflow: "WORKFLOW FILE (runs before the objectives)",
         options: "WORKFLOW OPTIONS (NAME=VALUE, separated by spaces)",
@@ -273,6 +275,12 @@ export class ScopePage extends Page {
     if (context_budget !== null && this.limits) context_budget = clampBudget(context_budget, this.limits)
     this.focusField(null)
     const extra: Record<string, unknown> = {}
+    const noLlm = /^(y|yes|true|on|1)$/i.test(v.no_llm)
+    if (v.no_llm && !noLlm && !/^(n|no|false|off|0)$/i.test(v.no_llm)) {
+      this.ctx.notify("No-LLM mode: type yes or leave empty", "error")
+      return
+    }
+    if (noLlm) extra.no_llm = true
     if (v.workflow) extra.workflow = v.workflow
     if (v.options) extra.workflow_options = v.options.split(/\s+/).filter(Boolean)
     const knowledge = v.knowledge.split(",").map((s) => s.trim()).filter(Boolean)

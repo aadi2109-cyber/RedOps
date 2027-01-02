@@ -34,11 +34,16 @@ and when the model proposes a workflow (`workflow_proposals_enabled`), the propo
 it or `x` rejects it. The run keeps going either way; the decision applies to the file shown, is audited, and the model
 is told the outcome (`docs/workflows.md`, "Proposals"). `redops start` asks the same question on the terminal.
 
-The **new-engagement form** (Scope page, `n`) has, besides target, scope file and context size, three optional fields:
-**Workflow file** (a path, run at the start of the engagement), **Workflow options** (`NAME=VALUE` pairs separated by spaces, for
-options that file declares) and **Knowledge packs** (names, comma-separated). The form lists the installed workflows and
-packs. A bad file, option or pack name is refused with the reason before a plan is built, and the plan modal shows
-them, with the digest covering them, so `y` confirms exactly what will run.
+The **new-engagement form** (Scope page, `n`) has, besides target, scope file and context size, these optional fields:
+**No-LLM mode** (empty = the model is called as usual; type `yes` to call no model for this run — the same switch as
+`redops start --no-llm`, see `docs/no-llm-mode.md`: objectives come from the runbook templates, `--goal`/the Goal field
+is ignored, and the planner takes its deterministic path), **Workflow file** (a path, run at the start of the
+engagement), **Workflow options** (`NAME=VALUE` pairs separated by spaces, for options that file declares),
+**Knowledge packs** (names, comma-separated), **Adapter pins** and **Session cookie**. The form lists the installed
+workflows and packs. A bad file, option, pack name or no-LLM value is refused with the reason before a plan is built,
+and the plan modal shows them, with the digest covering them (the no-LLM switch included: confirming a plan with the
+model on never confirms a run with it off), so `y` confirms exactly what will run. The Cockpit header shows `LLM: OFF`
+for a run started this way.
 
 Starting a run always goes through the **plan modal**: the preflight plan (scope, hosts and ports,
 phases, active/passive, gates, LLM budget, audit policy, digest) is shown before anything is sent.

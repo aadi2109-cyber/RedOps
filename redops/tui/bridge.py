@@ -225,6 +225,7 @@ class Run:
     knowledge: list[str] = field(default_factory=list)   # knowledge packs the operator chose
     tool_pins: dict[str, str] = field(default_factory=dict)   # capability_id -> tool_id the operator pinned
     cookie_seeded: bool = False        # a session cookie was attached (the value itself is never kept here)
+    no_llm: bool = False               # the operator switched the run to call no model (REDOPS_LLM_ENABLED=false)
 
 
 class Bridge:
@@ -243,6 +244,7 @@ class Bridge:
         self._schema_lock = threading.Lock()
         import os
         self._base_knowledge = os.environ.get("REDOPS_KNOWLEDGE_PACKS")   # what the process was started with
+        self._base_llm_enabled = os.environ.get("REDOPS_LLM_ENABLED")     # what the process was started with
 
     def _ensure_schema(self) -> None:
         """Migrate the stores once, before any reader or run touches them. The UI polls from
@@ -391,6 +393,24 @@ class Bridge:
             raise ValueError(str(exc)) from exc
         return names
 
+    def _apply_no_llm(self, no_llm: bool) -> bool:
+        """Make ``no_llm`` the REDOPS_LLM_ENABLED of this process (unset = what the process
+        started with), so the plan the operator sees and the run that recomputes it agree. Mirrors
+        the CLI's ``--no-llm`` (``redops.main._apply_no_llm``), but also restores the prior value
+        when a later plan turns the model back on, since this process serves more than one run."""
+        import os
+
+        from redops.config import get_settings
+
+        if no_llm:
+            os.environ["REDOPS_LLM_ENABLED"] = "false"
+        elif self._base_llm_enabled is None:
+            os.environ.pop("REDOPS_LLM_ENABLED", None)
+        else:
+            os.environ["REDOPS_LLM_ENABLED"] = self._base_llm_enabled
+        get_settings.cache_clear()
+        return bool(no_llm)
+
     @staticmethod
     def _apply_context_budget(tokens: int | None) -> int | None:
         """Make ``tokens`` the REDOPS_CONTEXT_BUDGET_TOKENS of this process (None = automatic), so the
@@ -414,7 +434,7 @@ class Bridge:
     def m_plan(self, target: str, scope: str, runbook: str = "full-pentest", goal: str = "",
                context_budget: int | None = None, workflow: str = "",
                workflow_options: list[str] | str | None = None, knowledge: list[str] | str | None = None,
-               tool_pins: list[str] | str | None = None, cookie: str = "") -> dict:
+               tool_pins: list[str] | str | None = None, cookie: str = "", no_llm: bool = False) -> dict:
         """Build the preflight plan for the form values. No traffic is sent."""
         from redops.main import load_scope
         from redops.preflight import build_preflight
@@ -423,6 +443,8 @@ class Bridge:
 
         if not target.strip() or not scope.strip():
             raise ValueError("target and scope file are required")
+        no_llm = bool(no_llm)
+        self._apply_no_llm(no_llm)
         wf = self._bind_workflow(str(workflow or ""), workflow_options)
         packs = self._apply_knowledge(knowledge.split(",") if isinstance(knowledge, str) else list(knowledge or []))
         applied = self._apply_context_budget(context_budget)
@@ -436,7 +458,7 @@ class Bridge:
         settings = _settings()
         values: dict[str, Any] = {"target": target.strip(), "scope": scope.strip(), "runbook": runbook.strip() or "full-pentest",
                   "goal": goal.strip(), "context_budget": applied, "workflow": wf, "knowledge": packs,
-                  "tool_pins": pins, "cookie": cookie}
+                  "tool_pins": pins, "cookie": cookie, "no_llm": no_llm}
         plan = build_preflight(target=values["target"], scope_definition=load_scope(Path(values["scope"])),
                                runbook=get_runbook(values["runbook"]), settings=settings,
                                enforce_ports=settings.scope_enforce_ports, workflow=wf,
@@ -470,9 +492,11 @@ class Bridge:
             cookie = str(values.get("cookie") or "")
             run = Run(eid, values["target"], values["scope"], values["runbook"], values["goal"],
                       context_budget=values.get("context_budget"), workflow=values.get("workflow"),
-                      knowledge=list(values.get("knowledge") or []), tool_pins=pins, cookie_seeded=bool(cookie))
+                      knowledge=list(values.get("knowledge") or []), tool_pins=pins, cookie_seeded=bool(cookie),
+                      no_llm=bool(values.get("no_llm")))
             self._apply_context_budget(run.context_budget)   # another plan may have changed it since
             self._apply_knowledge(run.knowledge)
+            self._apply_no_llm(run.no_llm)
             from redops.core.engagement_overrides import set_seed_cookie, set_tool_pins
             set_tool_pins(eid, pins)
             set_seed_cookie(eid, cookie)
@@ -544,7 +568,8 @@ class Bridge:
                     "report": (run.summary.get("report") or "") if run else "",
                     "report_md": (run.summary.get("report_md") or "") if run else "",
                     "report_error": (run.summary.get("report_error") or "") if run else "",
-                    "context_budget": (get_override(engagement_id) or run.context_budget) if run else None})
+                    "context_budget": (get_override(engagement_id) or run.context_budget) if run else None,
+                    "no_llm": run.no_llm if run else False})
         if run is not None and run.state is not None:
             snap = run.state.snapshot()
             out.update({
