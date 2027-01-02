@@ -31,6 +31,16 @@ KNOWN_TOOLS: dict[str, ToolSpec] = {
     "nuclei":    ToolSpec("nuclei",    ["-version"]),
     "nikto":     ToolSpec("nikto",     ["-Version"]),
     "sqlmap":    ToolSpec("sqlmap",    ["--version"], python_tool=True),
+    # These four adapters each self-check shutil.which(...) and raise if their binary is
+    # missing (see e.g. DalfoxAdapter.execute), but that check is meaningless unless
+    # PluginRegistry's own `installed` flag also reflects reality — without an entry here,
+    # scan() never probes them, so ToolMetadata.installed stays at its default of True and
+    # resolve() still hands the capability to an adapter whose binary isn't there.
+    "naabu":     ToolSpec("naabu",     ["-version"]),
+    "gobuster":  ToolSpec("gobuster",  ["version"]),
+    "gau":       ToolSpec("gau",       ["--version"]),
+    "katana":    ToolSpec("katana",    ["-version"]),
+    "dalfox":    ToolSpec("dalfox",    ["--version"]),
     "nvd_cve":        ToolSpec("", []),   # HTTP-only, always available
     "form_crawler":   ToolSpec("", []),   # pure Python, always available
     "owasp_checker":  ToolSpec("", []),   # pure Python, always available
