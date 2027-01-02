@@ -34,6 +34,14 @@ class KatanaAdapter(ToolAdapter):
             self._tool_version = "not_found"
 
     def execute(self, target: str, options: dict) -> subprocess.CompletedProcess:
+        # ``target`` can already carry its own port (e.g. "localhost:32768", a bare
+        # host:port an operator typed rather than a URL). Strip it before appending
+        # the scanned port below, or a non-standard-port target ends up built as
+        # "http://localhost:32768:32768" — a double port that scope_aware_http's
+        # URL parser rejects as malformed (matches httpx_probe's convention for
+        # the same host-vs-target-string problem).
+        host = urllib.parse.urlparse(target if "://" in target else f"//{target}").hostname or target
+
         ports_raw = options.get("ports")
         ports = [int(p) for p in ports_raw] if ports_raw else [int(options.get("port", 80))]
         urls: list[str] = options.get("urls") or []
@@ -42,7 +50,7 @@ class KatanaAdapter(ToolAdapter):
         for port in ports:
             self.check_cancelled()
             scheme = "https" if port in _HTTPS_PORTS else "http"
-            base = f"{scheme}://{target}:{port}" if port not in (80, 443) else f"{scheme}://{target}"
+            base = f"{scheme}://{host}:{port}" if port not in (80, 443) else f"{scheme}://{host}"
             seeds = [u for u in urls if u.startswith(base)] or [base]
             command = [
                 "katana", "-silent", "-jsonl", "-omit-raw", "-depth", "2", "-no-color",

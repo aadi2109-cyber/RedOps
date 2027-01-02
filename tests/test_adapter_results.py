@@ -296,13 +296,13 @@ class TestRealHttpAdapter(unittest.TestCase):
         self.up.server_close()
         EventBus.reset()
 
-    def _run(self, ports, **opts):
+    def _run(self, ports, target="127.0.0.1", **opts):
         EventBus.reset()
         gate = ScopeGate(ScopeDefinition(domains=["localhost"], cidr_ranges=["127.0.0.0/8"],
                                          allowed_ports=[self.up_port, self.down_port]))
         adapter = FormCrawlerAdapter()
         engine = ExecutionEngine(gate, _Registry(adapter), EventBus.get_instance(), retry_delay=0)
-        task = Task(capability="web_param_discovery", target="127.0.0.1", phase="scanning",
+        task = Task(capability="web_param_discovery", target=target, phase="scanning",
                     engagement_id="eng-1", options={"ports": ports, **opts})
         return engine, asyncio.run(engine.execute_task(task)), adapter
 
@@ -330,6 +330,17 @@ class TestRealHttpAdapter(unittest.TestCase):
         self.assertIs(result.outcome, AdapterOutcome.SUCCESS)  # the in-scope root still ran
         self.assertEqual(result.result.skipped, 1)
         self.assertEqual(result.result.errors[0].kind, ErrorKind.POLICY)
+
+    def test_target_with_embedded_port_is_not_doubled(self):
+        # A non-standard-port target can arrive as "host:port" (e.g. an operator-typed
+        # "localhost:32768") rather than a bare host. Building the URL as
+        # f"{scheme}://{target}:{port}" would then double the port into
+        # "http://127.0.0.1:<up_port>:<up_port>/", which scope_aware_http's URL
+        # parser rejects as malformed — regression test for that bug.
+        _, result, _ = self._run([self.up_port], target=f"127.0.0.1:{self.up_port}")
+        self.assertEqual(result.status, "success")
+        self.assertIs(result.outcome, AdapterOutcome.SUCCESS)
+        self.assertEqual(len(result.result.errors), 0)
 
 
 class TestConsumersAndReports(unittest.TestCase):
