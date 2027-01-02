@@ -67,6 +67,14 @@ class FormCrawlerAdapter(ToolAdapter):
     _HTTPS_PORTS = {443, 8443, 4443, 9443}
 
     def execute(self, target: str, options: dict) -> subprocess.CompletedProcess:
+        # ``target`` can already carry its own port (e.g. "localhost:32768", a bare
+        # host:port an operator typed rather than a URL). Strip it before appending
+        # the scanned port below, or a non-standard-port target ends up built as
+        # "http://localhost:32768:80/" — a double port that scope_aware_http's URL
+        # parser rejects as malformed (matches httpx_probe's convention for the
+        # same host-vs-target-string problem).
+        host = urllib.parse.urlparse(target if "://" in target else f"//{target}").hostname or target
+
         ports_raw = options.get("ports", None)
         if ports_raw:
             ports = [int(p) for p in ports_raw]
@@ -78,7 +86,7 @@ class FormCrawlerAdapter(ToolAdapter):
         self._results = []
         for port in ports:
             scheme = "https" if port in self._HTTPS_PORTS else "http"
-            self._base_url = f"{scheme}://{target}:{port}"
+            self._base_url = f"{scheme}://{host}:{port}"
             port_urls = [u for u in urls if self._url_matches_port(u, port)] or (
                 [self._base_url + "/"] if not urls else []
             )
